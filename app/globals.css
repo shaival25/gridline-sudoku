@@ -427,7 +427,7 @@ kbd {
   padding: clamp(12px, 4vw, 48px) 24px 64px;
 }
 .intro h1 {
-  margin: 14px 0 16px;
+  margin: 14px 0 26px;
   font-size: clamp(2.6rem, 6vw, 4.6rem);
   font-weight: 750;
   line-height: 0.95;
@@ -1265,7 +1265,206 @@ dialog.result[open]::backdrop {
   text-align: left;
 }
 
+/* ---------- Doodles ---------- */
+
+.doodle {
+  overflow: visible;
+  color: var(--accent);
+  fill: none;
+  pointer-events: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2;
+}
+.doodle path {
+  animation: draw 0.7s 0.15s ease-out forwards;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+}
+.doodle path:nth-child(n + 2) {
+  animation-delay: 0.35s;
+}
+.doodle-sparkle,
+.doodle-burst {
+  animation: twinkle 3s ease-in-out infinite;
+  transform-origin: center;
+}
+.note {
+  color: var(--accent-text);
+  font-family: "Caveat", "Bradley Hand", cursive;
+  font-size: 1.45rem;
+  font-weight: 600;
+  line-height: 1;
+}
+.scribbled {
+  position: relative;
+  display: inline-block;
+}
+.scribbled .under {
+  position: absolute;
+  top: 88%;
+  left: -3%;
+  width: 106%;
+}
+.intro h1 {
+  position: relative;
+}
+.h1-star {
+  position: absolute;
+}
+.h1-star.big {
+  top: 0.05em;
+  left: 6.05em;
+  width: 0.42em;
+}
+.h1-star.tiny {
+  top: 0.55em;
+  left: 6.6em;
+  width: 0.24em;
+  color: var(--ink-2);
+  animation-delay: -1.4s;
+}
+.pick-note {
+  display: flex;
+  max-width: 560px;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 2px;
+  margin: -26px 0 -10px;
+  transform: rotate(-3deg);
+}
+.pick-note .doodle {
+  width: 46px;
+  margin-top: 8px;
+}
+.cast-card .pop {
+  position: absolute;
+  color: var(--c);
+}
+.cast-card .pop.one {
+  top: 12%;
+  left: 12%;
+  width: 26px;
+}
+.cast-card .pop.two {
+  top: 34%;
+  right: 12%;
+  width: 22px;
+  animation-delay: -1.5s;
+}
+.setup,
+.sheet-body {
+  position: relative;
+}
+.doodle-pencil {
+  fill: var(--surface);
+}
+.corner-doodle {
+  position: absolute;
+  top: -16px;
+  right: 24px;
+  width: 36px;
+  transform: rotate(14deg);
+}
+.sheet-body .corner-doodle {
+  top: 24px;
+  width: 28px;
+}
+.doodle.inline {
+  width: 17px;
+  height: 17px;
+  margin-left: 6px;
+  vertical-align: -3px;
+  color: var(--accent-text);
+}
+.board-wrap {
+  position: relative;
+}
+.margin {
+  position: absolute;
+}
+.m-star {
+  top: -22px;
+  right: -22px;
+  width: 36px;
+}
+.m-burst {
+  top: 16%;
+  left: -40px;
+  width: 24px;
+  color: var(--ink-2);
+  opacity: 0.45;
+  animation-delay: -2s;
+}
+.m-squiggle {
+  bottom: -24px;
+  left: -36px;
+  width: 104px;
+}
+.m-zigzag {
+  right: 8px;
+  bottom: -20px;
+  width: 52px;
+  color: var(--ink-2);
+  opacity: 0.45;
+}
+.companion .bubble-doodle {
+  position: absolute;
+  top: 12px;
+  right: 14px;
+  width: 24px;
+}
+.bubble-doodle.good {
+  color: var(--good);
+}
+.bubble-doodle.bad {
+  color: var(--bad);
+  animation: none;
+}
+.seat-slot.empty {
+  position: relative;
+}
+.seat-note {
+  position: absolute;
+  bottom: 88%;
+  left: 62%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  white-space: nowrap;
+  transform: rotate(5deg);
+}
+.seat-note .doodle {
+  width: 34px;
+  transform: scaleX(-1);
+}
+.result-star {
+  position: absolute;
+  top: 22px;
+  width: 30px;
+}
+.result-star.left {
+  left: 24%;
+}
+.result-star.right {
+  right: 24%;
+  color: var(--good);
+  animation-delay: -1.5s;
+}
+
 /* ---------- Motion ---------- */
+
+@keyframes draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes twinkle {
+  50% {
+    transform: scale(0.82) rotate(14deg);
+  }
+}
 
 @keyframes hop {
   0% {
@@ -1437,25 +1636,58 @@ dialog.result[open]::backdrop {
   .help .keys-hint {
     display: block;
   }
+  /* A slim one-line strip: the board needs the room on phones. */
   .companion {
+    overflow: visible;
     min-height: 0;
-    grid-template-columns: 58px 1fr;
+    grid-template-columns: 40px auto 1fr;
     align-items: center;
-    gap: 8px;
-    padding: 8px 12px;
+    gap: 6px;
+    padding: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
   }
   .companion::before {
-    bottom: -30px;
-    left: -24px;
-    width: 100px;
+    display: none;
   }
   .companion .sprite {
-    width: 58px;
+    width: 40px;
   }
   .bubble {
+    justify-self: start;
     margin: 0;
-    padding: 9px 12px;
-    font-size: 0.9rem;
+    padding: 6px 11px;
+    border-radius: 12px 12px 12px 3px;
+    font-size: 0.84rem;
+  }
+  .companion .bubble-doodle {
+    position: static;
+    align-self: start;
+    width: 16px;
+  }
+  .margin {
+    display: none;
+  }
+  .m-star,
+  .m-burst {
+    display: block;
+  }
+  .m-star {
+    top: -13px;
+    right: -6px;
+    width: 24px;
+  }
+  .m-burst {
+    top: auto;
+    bottom: -12px;
+    left: -6px;
+    width: 18px;
+    opacity: 0.6;
+  }
+  .pick-note {
+    margin: -12px 0 -4px;
+    font-size: 1.25rem;
   }
   .versus {
     padding: 12px;
