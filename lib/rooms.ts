@@ -8,11 +8,17 @@ import {
   type Mode,
 } from "@/lib/sudoku";
 import { addSeat, applyMove, removeSeat, updateNotes } from "@/lib/room-state";
+import {
+  characterOrDefault,
+  type Character,
+  isCharacter,
+} from "@/lib/characters";
 
 export type Seat = {
   id: string;
   token: string;
   name: string;
+  character?: Character;
   score: number;
   mistakes: number;
   board: Board;
@@ -43,6 +49,7 @@ export type PublicRoom = {
   seats: {
     id: string;
     name: string;
+    character: Character;
     score: number;
     mistakes: number;
     progress: number;
@@ -65,11 +72,12 @@ const validName = (name: unknown): string =>
 const validDifficulty = (value: unknown): value is Difficulty =>
   ["easy", "medium", "hard", "expert"].includes(String(value));
 
-export function newSeat(name: string): Seat {
+export function newSeat(name: string, character: Character = "sam"): Seat {
   return {
     id: randomId(8),
     token: randomId(40),
     name: validName(name) || "Player",
+    character,
     score: 0,
     mistakes: 0,
     board: Array(81).fill(0),
@@ -83,9 +91,10 @@ export async function createRoom(input: {
   mode: Mode;
   difficulty: Difficulty;
   name: string;
+  character?: Character;
 }): Promise<{ room: Room; seat: Seat }> {
   const { puzzle, solution } = generatePuzzle(input.difficulty);
-  const seat = newSeat(input.name);
+  const seat = newSeat(input.name, input.character ?? "sam");
   seat.board = [...puzzle];
   const room: Room = {
     code: randomId(6).toUpperCase(),
@@ -164,6 +173,7 @@ export async function getPublicRoom(
   const seats = current.room.seats.map((player) => ({
     id: player.id,
     name: player.name,
+    character: characterOrDefault(player.character),
     score: player.score,
     mistakes: player.mistakes,
     progress: player.board.reduce(
@@ -196,6 +206,7 @@ export async function joinRoom(
   code: string,
   nameInput: unknown,
   returningToken?: string,
+  character: Character = "sam",
 ): Promise<{ room: Room; version: number; seat: Seat }> {
   const result = await updateRoom(code, (room) => {
     if (returningToken) {
@@ -204,7 +215,7 @@ export async function joinRoom(
       );
       if (existing) return { room, result: existing };
     }
-    const seat = newSeat(validName(nameInput));
+    const seat = newSeat(validName(nameInput), character);
     return { room, result: addSeat(room, seat) };
   });
   return { ...result, seat: result.result };
@@ -242,5 +253,6 @@ export async function leaveRoom(code: string, token: string): Promise<void> {
 }
 
 export const isDifficulty = validDifficulty;
+export { isCharacter };
 export const isMode = (mode: unknown): mode is Mode =>
   mode === "shared" || mode === "race";

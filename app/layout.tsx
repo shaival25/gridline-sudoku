@@ -2,10 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Gridline — a little focus, a friendly rivalry",
-  description:
-    "A cheerful Sudoku table for solo practice and friendly two-player games.",
-  other: { "codex-preview": "development" },
+  title: "Gridline — Sudoku with a little company",
+  description: "Choose Sam or Tish, then play Sudoku solo or with a friend.",
   icons: {
     icon: "/favicon.svg",
     shortcut: "/favicon.svg",

@@ -1,19 +1,30 @@
 import { NextResponse } from "next/server";
-import { createRoom, getPublicRoom, isDifficulty, isMode } from "@/lib/rooms";
+import {
+  createRoom,
+  getPublicRoom,
+  isCharacter,
+  isDifficulty,
+  isMode,
+} from "@/lib/rooms";
 
 export async function POST(request: Request): Promise<Response> {
   try {
     const body = (await request.json()) as Record<string, unknown>;
     if (body.action === "create") {
-      if (!isMode(body.mode) || !isDifficulty(body.difficulty))
+      if (
+        !isMode(body.mode) ||
+        !isDifficulty(body.difficulty) ||
+        (body.character !== undefined && !isCharacter(body.character))
+      )
         return NextResponse.json(
-          { error: "Choose a valid mode and difficulty." },
+          { error: "Choose a valid character, mode, and difficulty." },
           { status: 400 },
         );
       const { room, seat } = await createRoom({
         mode: body.mode,
         difficulty: body.difficulty,
         name: String(body.name ?? ""),
+        character: isCharacter(body.character) ? body.character : "sam",
       });
       const snapshot = await getPublicRoom(room.code, seat.token);
       return NextResponse.json(

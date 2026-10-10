@@ -11,6 +11,15 @@ try {
     await vite.ssrLoadModule("/lib/sudoku.ts");
   const { addSeat, applyMove, removeSeat, updateNotes } =
     await vite.ssrLoadModule("/lib/room-state.ts");
+  const { characterOrDefault, isCharacter } =
+    await vite.ssrLoadModule("/lib/characters.ts");
+
+  assert.equal(isCharacter("sam"), true);
+  assert.equal(isCharacter("tish"), true);
+  assert.equal(isCharacter("alex"), false);
+  assert.equal(characterOrDefault("tish"), "tish");
+  assert.equal(characterOrDefault(undefined), "sam");
+  assert.equal(characterOrDefault("legacy-seat-value"), "sam");
 
   for (const difficulty of ["easy", "medium", "hard", "expert"]) {
     const puzzle = generatePuzzle(difficulty);
