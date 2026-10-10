@@ -1,19 +1,29 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
   ArrowRight,
   Check,
-  Clipboard,
-  HelpCircle,
+  CircleHelp,
+  Copy,
+  Eraser,
   Moon,
   Pencil,
-  RotateCcw,
+  Share2,
   Sun,
+  Swords,
+  User,
   Users,
-  X,
 } from "lucide-react";
 import {
   candidatesFor,
@@ -28,12 +38,46 @@ import { isCharacter, type Character } from "@/lib/characters";
 
 type Feedback = { text: string; kind: "good" | "bad" | "plain" };
 type Snapshot = { room: PublicRoom; token: string };
+type Choice = "solo" | Mode;
+type Pose = "idle" | "run" | "jump" | "fall" | "cheer" | "sad";
+type Fx = {
+  cell: number;
+  kind: "good" | "bad";
+  value: number;
+  points: number;
+  wave: number[];
+  key: number;
+};
+
 const levels: { id: Difficulty; label: string }[] = [
   { id: "easy", label: "Easy" },
   { id: "medium", label: "Medium" },
   { id: "hard", label: "Hard" },
   { id: "expert", label: "Expert" },
 ];
+const choices: {
+  id: Choice;
+  label: string;
+  blurb: string;
+  Icon: typeof User;
+}[] = [
+  { id: "solo", label: "Solo", blurb: "Just you, the grid, and a cheering section.", Icon: User },
+  { id: "shared", label: "Co-op", blurb: "One board for two. The first right answer claims the square.", Icon: Users },
+  { id: "race", label: "Race", blurb: "Matching puzzles, separate boards. First to finish wins.", Icon: Swords },
+];
+const cast: Record<Character, { name: string; line: string }> = {
+  sam: { name: "Sam", line: "Sunny side up. Ready to solve." },
+  tish: { name: "Tish", line: "Cool pencil, clever moves." },
+};
+const cheers = ["Nice one!", "Lovely.", "Sharp!", "That’s the one.", "Clean move."];
+const oops = [
+  "Not that one. No points lost.",
+  "Close! Try another number.",
+  "Hmm, not quite. Keep going.",
+];
+const unitNames = ["row", "column", "box"];
+const digits = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+const confettiColors = ["var(--sam)", "var(--tish)", "var(--good)", "#ff7a59", "#3fa7ff"];
 const starterPuzzle = [
   ..."530070000600195000098000060800060003400803001700020006060000280000419005000080079",
 ].map(Number);
@@ -53,9 +97,100 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 const tokenKey = (code: string): string => "gridline-room-" + code;
 const totalProgress = (puzzle: Board): number =>
   puzzle.filter((value) => value === 0).length;
+const time = (seconds: number): string =>
+  Math.floor(seconds / 60)
+    .toString()
+    .padStart(2, "0") +
+  ":" +
+  (seconds % 60).toString().padStart(2, "0");
+const pick = <T,>(items: T[]): T =>
+  items[Math.floor(Math.random() * items.length)]!;
+const boxOf = (index: number): number =>
+  Math.floor(index / 27) * 3 + Math.floor((index % 9) / 3);
+const unitsOf = (index: number): number[][] => {
+  const row = Math.floor(index / 9),
+    column = index % 9,
+    corner = Math.floor(row / 3) * 27 + Math.floor(column / 3) * 3;
+  return [
+    digits.map((_, i) => row * 9 + i),
+    digits.map((_, i) => i * 9 + column),
+    digits.map((_, i) => corner + Math.floor(i / 3) * 9 + (i % 3)),
+  ];
+};
+const misses = (count: number): string =>
+  count + (count === 1 ? " miss" : " misses");
+const percent = (part: number, whole: number): string =>
+  Math.round((part / Math.max(1, whole)) * 100) + "%";
+
+function Sprite({
+  who,
+  pose = "idle",
+  className = "",
+}: {
+  who: Character;
+  pose?: Pose;
+  className?: string;
+}) {
+  return (
+    <span
+      key={pose}
+      className={"sprite " + who + " pose-" + pose + " " + className}
+      aria-hidden="true"
+    />
+  );
+}
+
+function Avatar({ who }: { who: Character }) {
+  return <span className={"avatar " + who + " c-" + who} aria-hidden="true" />;
+}
+
+function Logo() {
+  return (
+    <svg className="logo" viewBox="0 0 24 24" aria-hidden="true">
+      {digits.map((_, i) => (
+        <rect
+          key={i}
+          x={(i % 3) * 8 + 1}
+          y={Math.floor(i / 3) * 8 + 1}
+          width="6"
+          height="6"
+          rx="1.8"
+          className={i === 4 ? "lit" : undefined}
+        />
+      ))}
+    </svg>
+  );
+}
+
+/** Mounted only while a result is due; removal closes it without firing onClose. */
+function ResultDialog({
+  children,
+  onDismiss,
+}: {
+  children: ReactNode;
+  onDismiss: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (ref.current && !ref.current.open) ref.current.showModal();
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      className="sheet result"
+      aria-labelledby="result-title"
+      onClose={onDismiss}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) event.currentTarget.close();
+      }}
+    >
+      {children}
+    </dialog>
+  );
+}
 
 export default function Home() {
-  const [mode, setMode] = useState<Mode>("shared");
+  const [choice, setChoice] = useState<Choice>("solo");
   const [difficulty, setDifficulty] = useState<Difficulty>("medium");
   const [character, setCharacter] = useState<Character | null>(null);
   const [name, setName] = useState("You");
@@ -78,7 +213,6 @@ export default function Home() {
     text: "Pick a square and let’s go.",
     kind: "plain",
   });
-  const [status, setStatus] = useState("Ready for a little brain stretch?");
   const [busy, setBusy] = useState(false);
   const [online, setOnline] = useState(true);
   const [copied, setCopied] = useState(false);
@@ -88,16 +222,22 @@ export default function Home() {
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const [soloScore, setSoloScore] = useState(0);
   const [soloMistakes, setSoloMistakes] = useState(0);
+  const [fx, setFx] = useState<Fx | null>(null);
+  const [reaction, setReaction] = useState<Pose | null>(null);
+  const [closedFor, setClosedFor] = useState<string | number | null>(null);
   const roomRef = useRef(room);
   const ownedRoom = useRef<{ code: string; token: string } | null>(null);
-  const modalRef = useRef<HTMLElement>(null);
-  const helpButtonRef = useRef<HTMLButtonElement>(null);
+  const helpRef = useRef<HTMLDialogElement>(null);
+  const fxTimer = useRef(0);
+
   const board = room?.board ?? soloBoard;
   const puzzle = room?.puzzle ?? soloPuzzle;
+  const notes = room ? room.notes : soloNotes;
   const self = room?.seats.find((seat) => seat.id === room.selfId);
   const opponent = room?.seats.find((seat) => seat.id !== room.selfId);
   const activeCharacter = self?.character ?? character ?? "sam";
   const playing = Boolean(room || startedAt);
+  const waiting = Boolean(room && !room.started);
   const inviteCode = code.trim().toUpperCase();
   const validInvite = /^[A-Z0-9]{6}$/.test(inviteCode);
   const lobby = lobbyResult?.code === inviteCode ? lobbyResult.lobby : null;
@@ -112,31 +252,99 @@ export default function Home() {
       lobby.selfCharacter === value
     );
   };
+  const finished = room ? Boolean(room.winner) : board.every(Boolean);
   const won = room
     ? room.winner === room.selfId || room.winner === "draw"
-    : board.every(Boolean);
-  const finished = room ? Boolean(room.winner) : board.every(Boolean);
-  let roomLabel = "SOLO PRACTICE";
-  if (room) roomLabel = room.started ? "ROOM IN PLAY" : "WAITING ROOM";
-  let roomHeadline = "Your room is ready";
-  let roomSubline = "Invite someone to join the puzzle.";
-  if (room?.started) {
-    roomSubline = room.winner
-      ? "What a lovely game."
-      : "Every correct square earns points.";
-    if (room.winner === "draw") roomHeadline = "It’s a draw!";
-    else if (room.winner === room.selfId) roomHeadline = "You solved it!";
-    else if (room.winner)
-      roomHeadline = (opponent?.name ?? "Your friend") + " got it!";
-    else roomHeadline = "You’re playing together";
+    : finished;
+  const level = room?.difficulty ?? difficulty;
+  const score = self?.score ?? soloScore;
+  const mistakes = self?.mistakes ?? soloMistakes;
+  const toFill = totalProgress(puzzle);
+  const gameKey = room?.code ?? startedAt;
+  const selectedValue = board[selected] ?? 0;
+  const remaining = useMemo(
+    () => digits.map((digit) => 9 - board.filter((v) => v === digit).length),
+    [board],
+  );
+  let pose: Pose =
+    reaction ?? (room?.mode === "race" && room.started ? "run" : "idle");
+  if (finished && playing)
+    pose = room?.winner === "draw" ? "cheer" : won ? "jump" : "sad";
+
+  let resultTitle = "Puzzle solved!";
+  let resultLine = "A " + level + " grid, done in " + time(elapsed) + ".";
+  if (room?.winner === "draw") {
+    resultTitle = "Dead heat!";
+    resultLine = "Same score. Shared glory.";
+  } else if (room && room.winner === room.selfId) {
+    resultTitle = room?.mode === "race" ? "You won the race!" : "You topped the board!";
+    resultLine = "Good game, " + (self?.name ?? "you") + ".";
+  } else if (room?.winner) {
+    resultTitle =
+      (opponent?.name ?? "Your friend") +
+      (room.mode === "race" ? " finished first" : " edged it");
+    resultLine = "So close. Fancy another?";
   }
-  const keypad = useMemo(() => Array.from({ length: 9 }, (_, i) => i + 1), []);
+
   const acceptRoom = useCallback((snapshot: PublicRoom): void => {
     if (!roomRef.current || roomRef.current.version <= snapshot.version) {
       roomRef.current = snapshot;
       setRoom(snapshot);
     }
   }, []);
+
+  const pulse = useCallback((next: Fx, nextPose: Pose): void => {
+    setFx(next);
+    setReaction(nextPose);
+    window.clearTimeout(fxTimer.current);
+    fxTimer.current = window.setTimeout(() => {
+      setFx(null);
+      setReaction(null);
+    }, 1600);
+  }, []);
+  useEffect(() => () => window.clearTimeout(fxTimer.current), []);
+
+  const celebrate = useCallback(
+    (next: Board, index: number, value: number, points: number): void => {
+      const done = unitsOf(index)
+        .map((cells, kind) => ({ cells, kind }))
+        .filter(({ cells }) => cells.every((cell) => next[cell]));
+      const label = new Intl.ListFormat("en").format(
+        done.map(({ kind }) => unitNames[kind]!),
+      );
+      setFeedback({
+        text:
+          (label
+            ? label[0]!.toUpperCase() + label.slice(1) + " complete!"
+            : pick(cheers)) +
+          " +" +
+          points,
+        kind: "good",
+      });
+      pulse(
+        {
+          cell: index,
+          kind: "good",
+          value,
+          points,
+          wave: [...new Set(done.flatMap(({ cells }) => cells))],
+          key: Date.now(),
+        },
+        "cheer",
+      );
+    },
+    [pulse],
+  );
+  const fumble = useCallback(
+    (index: number, value: number): void => {
+      setFeedback({ text: pick(oops), kind: "bad" });
+      pulse(
+        { cell: index, kind: "bad", value, points: 0, wave: [], key: Date.now() },
+        "fall",
+      );
+    },
+    [pulse],
+  );
 
   useEffect(() => {
     if (!startedAt) return;
@@ -158,6 +366,11 @@ export default function Home() {
           { headers: { authorization: "Bearer " + token } },
         );
         if (!cancelled) {
+          if (!roomRef.current?.started && fresh.room.started)
+            setFeedback({
+              text: "Your friend is here. Let’s play!",
+              kind: "good",
+            });
           acceptRoom(fresh.room);
           if (fresh.room.startedAt) {
             setStartedAt((old) => old ?? fresh.room.startedAt);
@@ -167,17 +380,9 @@ export default function Home() {
               );
           }
           setOnline(true);
-          setStatus(
-            fresh.room.started
-              ? "You’re in the game together."
-              : "Waiting for your friend to join…",
-          );
         }
       } catch {
-        if (!cancelled) {
-          setOnline(false);
-          setStatus("Reconnecting… your game is safe.");
-        }
+        if (!cancelled) setOnline(false);
       }
       if (!cancelled) timer = window.setTimeout(() => void poll(), 800);
     };
@@ -207,23 +412,24 @@ export default function Home() {
         if (cancelled) return;
         setLobbyResult({ code: inviteCode, lobby: result });
         setCharacter((current) => {
-          let selected = current;
+          let next = current;
           if (
-            !selected ||
-            (!result.availableCharacters.includes(selected) &&
-              result.selfCharacter !== selected)
+            !next ||
+            (!result.availableCharacters.includes(next) &&
+              result.selfCharacter !== next)
           )
-            selected = result.selfCharacter ?? null;
-          if (selected) localStorage.setItem("gridline-character", selected);
+            next = result.selfCharacter ?? result.availableCharacters[0] ?? null;
+          if (next) localStorage.setItem("gridline-character", next);
           else localStorage.removeItem("gridline-character");
-          return selected;
+          return next;
         });
         timer = window.setTimeout(() => void poll(), 1200);
       } catch (error) {
         if (cancelled) return;
         setLobbyResult({
           code: inviteCode,
-          error: error instanceof Error ? error.message : "Couldn’t load the invite.",
+          error:
+            error instanceof Error ? error.message : "Couldn’t load the invite.",
         });
       }
     };
@@ -238,6 +444,11 @@ export default function Home() {
     const clean = value.slice(0, 20);
     setName(clean);
     localStorage.setItem("gridline-name", clean);
+  };
+  const pickCharacter = (value: Character): void => {
+    if (!canChooseCharacter(value)) return;
+    setCharacter(value);
+    localStorage.setItem("gridline-character", value);
   };
   const loadRoom = useCallback((snapshot: Snapshot): void => {
     roomRef.current = snapshot.room;
@@ -262,9 +473,9 @@ export default function Home() {
     );
     setFeedback({
       text: snapshot.room.started
-        ? "Your friend is here. Have fun!"
-        : "Share your invite and wait for your friend.",
-      kind: "good",
+        ? "Your friend is here. Let’s play!"
+        : "Send the invite. I’ll wait here with you.",
+      kind: "plain",
     });
     window.history.replaceState({}, "", "?room=" + snapshot.room.code);
   }, []);
@@ -275,7 +486,6 @@ export default function Home() {
       playerCharacter: Character,
     ): Promise<void> => {
       setBusy(true);
-      setStatus("Joining your friend…");
       try {
         const savedToken =
           localStorage.getItem(tokenKey(inviteCode)) || undefined;
@@ -297,7 +507,6 @@ export default function Home() {
             error instanceof Error ? error.message : "Couldn’t join that room.",
           kind: "bad",
         });
-        setStatus("Check the invite code and try again.");
       } finally {
         setBusy(false);
       }
@@ -306,8 +515,7 @@ export default function Home() {
   );
 
   useEffect(() => {
-    let frame = 0;
-    frame = window.requestAnimationFrame(() => {
+    const frame = window.requestAnimationFrame(() => {
       const savedName = localStorage.getItem("gridline-name");
       if (savedName) setName(savedName);
       const savedCharacter = localStorage.getItem("gridline-character");
@@ -319,18 +527,13 @@ export default function Home() {
           : window.matchMedia("(prefers-color-scheme: dark)").matches,
       );
       const invite = new URLSearchParams(window.location.search).get("room");
-      if (invite) {
-        const inviteCode = invite.toUpperCase();
-        setCode(inviteCode);
-        setStatus("Choose a character and name, then join your friend.");
-      }
+      if (invite) setCode(invite.toUpperCase());
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [join]);
-  const createRoom = async (): Promise<void> => {
+  }, []);
+  const createRoom = async (mode: Mode): Promise<void> => {
     if (!character) return;
     setBusy(true);
-    setStatus("Making your room…");
     try {
       const snapshot = await request<Snapshot>("/api/rooms", {
         method: "POST",
@@ -370,12 +573,13 @@ export default function Home() {
     setElapsed(0);
     setStartedAt(Date.now());
     setSelected(40);
+    setFx(null);
+    setReaction(null);
     window.history.replaceState({}, "", window.location.pathname);
     setFeedback({
-      text: "A fresh " + difficulty + " puzzle, just for you.",
-      kind: "good",
+      text: "A fresh " + difficulty + " puzzle. Take your time.",
+      kind: "plain",
     });
-    setStatus("Playing solo");
   };
   const leaveGame = async (): Promise<void> => {
     const current = ownedRoom.current;
@@ -398,7 +602,11 @@ export default function Home() {
     setCode("");
     setLobbyResult(null);
     window.history.replaceState({}, "", window.location.pathname);
-    setStatus("Back at the table.");
+  };
+  const leaveInvite = (): void => {
+    setCode("");
+    setLobbyResult(null);
+    window.history.replaceState({}, "", window.location.pathname);
   };
 
   const move = useCallback(
@@ -464,9 +672,7 @@ export default function Home() {
         return;
       }
       if (current) {
-        const before =
-          current.seats.find((seat) => seat.id === current.selfId)?.mistakes ??
-          0;
+        const before = current.seats.find((seat) => seat.id === current.selfId);
         try {
           const updated = await request<{ room: PublicRoom }>(
             "/api/rooms/" + current.code + "/move",
@@ -477,19 +683,18 @@ export default function Home() {
           );
           acceptRoom(updated.room);
           setOnline(true);
-          const after =
-            updated.room.seats.find((seat) => seat.id === updated.room.selfId)
-              ?.mistakes ?? before;
-          if (after > before)
-            setFeedback({
-              text: "Not quite — try another number. No points lost.",
-              kind: "bad",
-            });
+          const after = updated.room.seats.find(
+            (seat) => seat.id === updated.room.selfId,
+          );
+          if ((after?.mistakes ?? 0) > (before?.mistakes ?? 0))
+            fumble(selected, value);
           else if (updated.room.board[selected] === value)
-            setFeedback({
-              text: "Nice one! The square is yours.",
-              kind: "good",
-            });
+            celebrate(
+              updated.room.board,
+              selected,
+              value,
+              (after?.score ?? 0) - (before?.score ?? 0),
+            );
         } catch {
           setOnline(false);
           setFeedback({
@@ -502,18 +707,16 @@ export default function Home() {
           difficulty,
           candidatesFor(currentBoard, selected).length,
         );
-        setSoloBoard((old) =>
-          old.map((number, index) => (index === selected ? value : number)),
+        const next = currentBoard.map((number, index) =>
+          index === selected ? value : number,
         );
+        setSoloBoard(next);
         setSoloNotes((old) => ({ ...old, [selected]: [] }));
-        setSoloScore((score) => score + points);
-        setFeedback({ text: "Lovely! +" + points + " points.", kind: "good" });
+        setSoloScore((total) => total + points);
+        celebrate(next, selected, value, points);
       } else {
         setSoloMistakes((count) => count + 1);
-        setFeedback({
-          text: "Not quite — try another number. No points lost.",
-          kind: "bad",
-        });
+        fumble(selected, value);
       }
     },
     [
@@ -521,6 +724,8 @@ export default function Home() {
       notesMode,
       selected,
       acceptRoom,
+      celebrate,
+      fumble,
       soloBoard,
       soloPuzzle,
       soloSolution,
@@ -536,20 +741,24 @@ export default function Home() {
         (roomRef.current && !roomRef.current.started) ||
         event.target instanceof HTMLInputElement ||
         event.target instanceof HTMLTextAreaElement ||
+        event.metaKey ||
+        event.ctrlKey ||
         helpOpen
       )
         return;
-      const delta: Record<string, number> = {
-        ArrowUp: -9,
-        ArrowDown: 9,
-        ArrowLeft: -1,
-        ArrowRight: 1,
+      const delta: Record<string, [number, number]> = {
+        ArrowUp: [-1, 0],
+        ArrowDown: [1, 0],
+        ArrowLeft: [0, -1],
+        ArrowRight: [0, 1],
       };
-      if (event.key in delta) {
+      const step = delta[event.key];
+      if (step) {
         event.preventDefault();
-        setSelected((cell) =>
-          Math.max(0, Math.min(80, cell + delta[event.key]!)),
-        );
+        setSelected((cell) => {
+          const row = (Math.floor(cell / 9) + step[0] + 9) % 9;
+          return row * 9 + (((cell % 9) + step[1] + 9) % 9);
+        });
       } else if (/^[1-9]$/.test(event.key)) {
         event.preventDefault();
         void move(Number(event.key));
@@ -563,48 +772,25 @@ export default function Home() {
     return () => window.removeEventListener("keydown", onKey);
   }, [helpOpen, move, playing]);
 
-  useEffect(() => {
-    if (!helpOpen) return;
-    const previous = document.activeElement as HTMLElement | null;
-    const helpButton = helpButtonRef.current;
-    modalRef.current?.querySelector<HTMLElement>("button")?.focus();
-    const onDialogKey = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") {
-        setHelpOpen(false);
-        return;
-      }
-      if (event.key !== "Tab" || !modalRef.current) return;
-      const buttons = Array.from(
-        modalRef.current.querySelectorAll<HTMLElement>("button"),
-      );
-      if (!buttons.length) return;
-      if (event.shiftKey && document.activeElement === buttons[0]) {
-        event.preventDefault();
-        buttons.at(-1)?.focus();
-      } else if (!event.shiftKey && document.activeElement === buttons.at(-1)) {
-        event.preventDefault();
-        buttons[0]?.focus();
-      }
-    };
-    window.addEventListener("keydown", onDialogKey);
-    return () => {
-      window.removeEventListener("keydown", onDialogKey);
-      (previous ?? helpButton)?.focus();
-    };
-  }, [helpOpen]);
-
+  const inviteUrl = (): string =>
+    window.location.origin + "/?room=" + (room?.code ?? code);
   const copyInvite = async (): Promise<void> => {
     try {
-      await navigator.clipboard.writeText(
-        window.location.origin + "/?room=" + (room?.code ?? code),
-      );
+      await navigator.clipboard.writeText(inviteUrl());
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
       setFeedback({
-        text: "Copy didn’t work here — copy the address bar link instead.",
+        text: "Copy didn’t work here. Copy the address bar link instead.",
         kind: "bad",
       });
+    }
+  };
+  const shareInvite = async (): Promise<void> => {
+    try {
+      await navigator.share({ title: "Join my Gridline game", url: inviteUrl() });
+    } catch {
+      /* Dismissing the share sheet is not an error worth showing. */
     }
   };
   const toggleTheme = (): void => {
@@ -612,21 +798,10 @@ export default function Home() {
     setDark(next);
     localStorage.setItem("gridline-theme", next ? "dark" : "light");
   };
-  const time = (seconds: number): string =>
-    Math.floor(seconds / 60)
-      .toString()
-      .padStart(2, "0") +
-    ":" +
-    (seconds % 60).toString().padStart(2, "0");
-  let lobbyMessage = status;
-  if (lobbyLoading) lobbyMessage = "Checking invite…";
-  else if (lobbyError) lobbyMessage = lobbyError + " Use Retry to check again.";
-  else if (code.trim() && !validInvite)
-    lobbyMessage = "Enter a six-character invite code.";
-  else if (validInvite && !lobby)
-    lobbyMessage = "Enter a six-character invite code.";
-  else if (lobby && !lobby.availableCharacters.length && !lobby.selfCharacter)
-    lobbyMessage = "No characters are available in this room.";
+  const openHelp = (): void => {
+    helpRef.current?.showModal();
+    setHelpOpen(true);
+  };
   const newGame = async (): Promise<void> => {
     if (room) await leaveGame();
     setStartedAt(null);
@@ -636,704 +811,692 @@ export default function Home() {
     setSoloNotes({});
     setCode("");
     setLobbyResult(null);
-    setStatus("Choose a character, then pick your next game.");
+    setFeedback({ text: "Pick a square and let’s go.", kind: "plain" });
+  };
+  const launch = (): void => {
+    if (choice === "solo") startSolo();
+    else void createRoom(choice);
   };
 
+  const selRow = Math.floor(selected / 9),
+    selColumn = selected % 9,
+    selBox = boxOf(selected);
+  const renderCell = (index: number) => {
+    const value = board[index] ?? 0;
+    const given = puzzle[index] !== 0;
+    const row = Math.floor(index / 9),
+      column = index % 9;
+    const isSelected = index === selected;
+    const peer =
+      !isSelected &&
+      (row === selRow || column === selColumn || boxOf(index) === selBox);
+    const same = !isSelected && value !== 0 && value === selectedValue;
+    const written = value ? [] : (notes[index] ?? []);
+    // Hide notes the board has already ruled out.
+    const live = written.length ? candidatesFor(board, index) : [];
+    const shown = written.filter((note) => live.includes(note));
+    const hit = fx?.cell === index;
+    const wave = Boolean(fx?.wave.includes(index));
+    return (
+      <button
+        key={index}
+        className={
+          "cell" +
+          (given ? " given" : value ? " filled" : "") +
+          (isSelected ? " sel" : "") +
+          (peer ? " peer" : "") +
+          (same ? " same" : "") +
+          (hit && fx?.kind === "bad" ? " miss" : "")
+        }
+        aria-label={
+          "Row " +
+          (row + 1) +
+          ", column " +
+          (column + 1) +
+          (given ? ", given" : "") +
+          (value ? ", " + value : ", empty") +
+          (shown.length ? ", notes " + shown.join(", ") : "")
+        }
+        aria-pressed={isSelected}
+        onClick={() => setSelected(index)}
+        disabled={Boolean(room?.winner)}
+      >
+        <span
+          key={hit || wave ? fx!.key : "rest"}
+          className={
+            "face" +
+            (hit ? " fx-" + fx!.kind : "") +
+            (wave ? " fx-wave" : "")
+          }
+          style={
+            wave
+              ? ({
+                  "--d":
+                    (Math.abs(row - Math.floor(fx!.cell / 9)) +
+                      Math.abs(column - (fx!.cell % 9))) *
+                      45 +
+                    "ms",
+                } as CSSProperties)
+              : undefined
+          }
+        >
+          {value ? (
+            value
+          ) : hit && fx?.kind === "bad" ? (
+            <span className="wrong-digit">{fx.value}</span>
+          ) : shown.length ? (
+            <span className="notes">
+              {digits.map((digit) => (
+                <i key={digit} className={digit === selectedValue ? "hl" : undefined}>
+                  {shown.includes(digit) ? digit : ""}
+                </i>
+              ))}
+            </span>
+          ) : null}
+        </span>
+        {hit && fx?.kind === "good" && (
+          <span className="float">
+            +{fx.points}
+          </span>
+        )}
+      </button>
+    );
+  };
+
+  const modeLabel = room
+    ? room.mode === "shared"
+      ? "Co-op"
+      : "Race"
+    : "Solo";
+  const guest = !playing && validInvite;
+  const host = lobby?.seats[0];
+  const lobbyFull =
+    lobby && !lobby.availableCharacters.length && !lobby.selfCharacter;
+  const canShare = typeof navigator !== "undefined" && "share" in navigator;
+
   return (
-    <main
-      className={
-        "app-shell theme-" +
-        activeCharacter +
-        (dark ? " theme-dark" : " theme-light")
-      }
-    >
+    <main className={"app " + activeCharacter + (dark ? " dark" : "")}>
       <header className="topbar">
         <Link className="brand" href="/" aria-label="Gridline home">
-          gridline<span>.</span>
+          <Logo />
+          gridline
         </Link>
-        <div className="top-actions">
+        <nav className="top-actions">
           {playing && (
-            <button className="text-button" onClick={() => void newGame()}>
-              New game
+            <button className="btn ghost sm" onClick={() => void newGame()}>
+              <ArrowLeft size={16} />
+              {room ? "Leave room" : "Lobby"}
             </button>
           )}
-          <button
-            ref={helpButtonRef}
-            className="text-button help-button"
-            onClick={() => setHelpOpen(true)}
-          >
-            <HelpCircle size={17} /> How to play
+          <button className="icon-btn" onClick={openHelp} aria-label="How to play">
+            <CircleHelp size={19} />
           </button>
           <button
-            className="theme-toggle"
+            className="icon-btn"
             onClick={toggleTheme}
             aria-label={dark ? "Switch to light theme" : "Switch to dark theme"}
           >
-            {dark ? <Sun size={18} /> : <Moon size={18} />}
+            {dark ? <Sun size={19} /> : <Moon size={19} />}
           </button>
-        </div>
+        </nav>
       </header>
+
       {!playing ? (
-        <div className="setup-page">
-          <div className="setup-title">
-            <div className="pencil-sketch" aria-hidden="true">
-              <svg viewBox="0 0 48 72">
-                <path d="m13 50 25-34 7 5-25 34-10 5z" />
-                <path d="m13 50 7 5M38 16l7 5M10 60l3-10 7 5zM8 14l2 4m-5 5 4-2m31 38 2 4m4-7 4 1" />
-              </svg>
-            </div>
-            <div className="title-doodle" aria-hidden="true">
-              <svg viewBox="0 0 90 56">
-                <path d="M4 40c14-18 18 7 30-6S55 9 67 17s10 19 20 2" />
-                <path d="M15 8c4 8 7 14 13 17M71 42c4-7 8-9 14-10" />
-                <path d="M42 48l4-6 5 4 5-6" />
-              </svg>
-            </div>
-            <p className="eyebrow">A little puzzle, a lot of company</p>
+        <div className="lobby">
+          <section className="intro">
+            <p className="kicker">Sudoku for one or two</p>
             <h1>
-              Who’s at the
-              <br className="mobile-break" /> table today?
+              Who’s solving
+              <br /> today?
             </h1>
-            <p className="setup-subtitle">
-              Pick your pal, then choose how to play.
+            <p className="lede">
+              Pick a companion. They’ll cheer your good moves and take the
+              tumble for the rest.
             </p>
-          </div>
-          <section
-            className="character-picker"
-            aria-label="Choose your character"
-          >
-            <button
-              className={
-                "character-choice sam-choice" +
-                (character === "sam" ? " is-picked" : "")
-              }
-              onClick={() => {
-                if (!canChooseCharacter("sam")) return;
-                setCharacter("sam");
-                localStorage.setItem("gridline-character", "sam");
-              }}
-              disabled={!canChooseCharacter("sam")}
-              aria-pressed={character === "sam"}
-            >
-              <span className="character-art sam-art" aria-hidden="true" />
-              <span className="choice-copy">
-                <b>Sam</b>
-                <small>
-                  {validInvite && lobby && !canChooseCharacter("sam")
-                    ? "Taken by " +
-                      (lobby.seats.find((seat) => seat.character === "sam")
+            <div className="cast" aria-label="Choose your character">
+              {(["sam", "tish"] as const).map((who) => {
+                const picked = character === who;
+                const takenBy =
+                  validInvite && lobby && !canChooseCharacter(who)
+                    ? (lobby.seats.find((seat) => seat.character === who)
                         ?.name ?? "another player")
-                    : "Sunny side up. Ready to solve."}
-                </small>
-              </span>
-              <span className="choice-check" aria-hidden="true">
-                {character === "sam" ? "✓" : ""}
-              </span>
-              <span className="doodle-star" aria-hidden="true">
-                ✳
-              </span>
-            </button>
-            <button
-              className={
-                "character-choice tish-choice" +
-                (character === "tish" ? " is-picked" : "")
-              }
-              onClick={() => {
-                if (!canChooseCharacter("tish")) return;
-                setCharacter("tish");
-                localStorage.setItem("gridline-character", "tish");
-              }}
-              disabled={!canChooseCharacter("tish")}
-              aria-pressed={character === "tish"}
-            >
-              <span className="character-art tish-art" aria-hidden="true" />
-              <span className="choice-copy">
-                <b>Tish</b>
-                <small>
-                  {validInvite && lobby && !canChooseCharacter("tish")
-                    ? "Taken by " +
-                      (lobby.seats.find((seat) => seat.character === "tish")
-                        ?.name ?? "another player")
-                    : "Cool pencil, clever moves."}
-                </small>
-              </span>
-              <span className="choice-check" aria-hidden="true">
-                {character === "tish" ? "✓" : ""}
-              </span>
-              <span className="doodle-heart" aria-hidden="true">
-                ♡
-              </span>
-            </button>
-          </section>
-          <section className="setup-sheet" aria-label="Game setup">
-            <div className="sheet-topline">
-              <span>Your notebook</span>
-              <svg viewBox="0 0 72 24" aria-hidden="true">
-                <path d="M2 13c11-14 14 10 25-1s11-9 20-1 15 5 23-6" />
-              </svg>
+                    : null;
+                return (
+                  <button
+                    key={who}
+                    className={"cast-card c-" + who + (picked ? " picked" : "")}
+                    onClick={() => pickCharacter(who)}
+                    disabled={!canChooseCharacter(who)}
+                    aria-pressed={picked}
+                  >
+                    <Sprite who={who} pose={picked ? "cheer" : "idle"} />
+                    <span className="cast-copy">
+                      <b>{cast[who].name}</b>
+                      <small>{takenBy ? "Taken by " + takenBy : cast[who].line}</small>
+                    </span>
+                    <span className="cast-check" aria-hidden="true">
+                      <Check size={14} strokeWidth={3} />
+                    </span>
+                  </button>
+                );
+              })}
             </div>
-            <div className="setup-fields">
-              <label className="setup-name">
-                <span>Your name</span>
-                <input
-                  id="player-name"
-                  maxLength={20}
-                  value={name}
-                  onChange={(event) => saveName(event.target.value)}
-                  placeholder="What should we call you?"
-                />
-              </label>
-              <div className="setup-choice-group">
-                <span className="field-caption">How do you want to play?</span>
-                <div className="mode-options">
-                  <button
-                    className={
-                      "mode-option" +
-                      (mode === "shared" ? " mode-selected" : "")
-                    }
-                    onClick={() => setMode("shared")}
-                    aria-pressed={mode === "shared"}
-                  >
-                    <Users size={18} />
-                    <span>
-                      <b>Shared board</b>
-                      <small>One puzzle, solve side by side</small>
-                    </span>
-                  </button>
-                  <button
-                    className={
-                      "mode-option" + (mode === "race" ? " mode-selected" : "")
-                    }
-                    onClick={() => setMode("race")}
-                    aria-pressed={mode === "race"}
-                  >
-                    <span className="race-mark">↗</span>
-                    <span>
-                      <b>Friendly race</b>
-                      <small>Same puzzle, separate boards</small>
-                    </span>
+          </section>
+
+          <section className="panel setup" aria-label="Game setup">
+            {guest ? (
+              <div className="invite">
+                <div className="invite-head">
+                  <span className="kicker">You’re invited</span>
+                  <span className="code-chip">{inviteCode}</span>
+                  <button className="link" onClick={leaveInvite}>
+                    Not this one?
                   </button>
                 </div>
-              </div>
-              <div className="setup-choice-group difficulty-group">
-                <span className="field-caption">Puzzle difficulty</span>
-                <div className="difficulty-options">
-                  {levels.map((item) => (
+                {lobbyLoading && (
+                  <p className="muted">
+                    <span className="spinner" /> Finding the room…
+                  </p>
+                )}
+                {lobbyError && (
+                  <>
+                    <p className="alert" role="alert">
+                      {lobbyError}
+                    </p>
                     <button
-                      key={item.id}
-                      className={
-                        "difficulty-pill" +
-                        (difficulty === item.id ? " difficulty-selected" : "")
-                      }
-                      onClick={() => setDifficulty(item.id)}
-                      aria-pressed={difficulty === item.id}
+                      className="btn"
+                      onClick={() => {
+                        setLobbyResult(null);
+                        setLobbyRetry((attempt) => attempt + 1);
+                      }}
                     >
-                      {item.label}
+                      Try again
                     </button>
-                  ))}
-                </div>
+                  </>
+                )}
+                {lobby && (
+                  <>
+                    <div className="invite-room">
+                      <div className="invite-seats">
+                        {lobby.seats.map((seat) => (
+                          <Avatar key={seat.name + seat.character} who={seat.character} />
+                        ))}
+                      </div>
+                      <p>
+                        <b>{host?.name ?? "A friend"}</b>{" "}
+                        {lobby.selfCharacter ? "is in your room" : "invited you to"}{" "}
+                        <b>{lobby.mode === "shared" ? "Co-op" : "a Race"}</b>
+                        <span className="chip">{lobby.difficulty}</span>
+                      </p>
+                    </div>
+                    {lobbyFull ? (
+                      <p className="alert" role="alert">
+                        This room is already full.
+                      </p>
+                    ) : (
+                      <>
+                        <label className="field">
+                          <span className="field-label">Your name</span>
+                          <input
+                            maxLength={20}
+                            value={name}
+                            onChange={(event) => saveName(event.target.value)}
+                            placeholder="What should we call you?"
+                          />
+                        </label>
+                        {feedback.kind === "bad" && (
+                          <p className="alert" role="alert">
+                            {feedback.text}
+                          </p>
+                        )}
+                        <button
+                          className="btn primary big"
+                          onClick={() => {
+                            if (character) void join(inviteCode, name, character);
+                          }}
+                          disabled={busy || !character || !canChooseCharacter(character)}
+                        >
+                          {busy
+                            ? "Joining…"
+                            : character
+                              ? (lobby.selfCharacter ? "Rejoin" : "Join") +
+                                " as " +
+                                cast[character].name
+                              : "Pick a character"}
+                          <ArrowRight size={18} />
+                        </button>
+                      </>
+                    )}
+                  </>
+                )}
               </div>
-              <div className="launch-actions">
-                <button
-                  className="primary-button solo-action"
-                  onClick={startSolo}
-                  disabled={!character || busy}
-                >
-                  <span>Start a solo puzzle</span>
-                  <ArrowRight size={18} />
-                </button>
-                <button
-                  className="secondary-action"
-                  onClick={() => void createRoom()}
-                  disabled={!character || busy}
-                >
-                  <Users size={17} />
-                  {busy ? "Making room…" : "Create a room"}
-                </button>
-              </div>
-              <div className="join-area">
+            ) : (
+              <>
+                <label className="field">
+                  <span className="field-label">Your name</span>
+                  <input
+                    id="player-name"
+                    maxLength={20}
+                    value={name}
+                    onChange={(event) => saveName(event.target.value)}
+                    placeholder="What should we call you?"
+                  />
+                </label>
+                <fieldset className="field">
+                  <legend className="field-label">Game</legend>
+                  <div className="modes">
+                    {choices.map(({ id, label, Icon }) => (
+                      <button
+                        key={id}
+                        className={"mode" + (choice === id ? " on" : "")}
+                        onClick={() => setChoice(id)}
+                        aria-pressed={choice === id}
+                      >
+                        <Icon size={20} />
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="hint">
+                    {choices.find(({ id }) => id === choice)?.blurb}
+                  </p>
+                </fieldset>
+                <fieldset className="field">
+                  <legend className="field-label">Difficulty</legend>
+                  <div className="levels">
+                    {levels.map((item, rank) => (
+                      <button
+                        key={item.id}
+                        className={"level" + (difficulty === item.id ? " on" : "")}
+                        onClick={() => setDifficulty(item.id)}
+                        aria-pressed={difficulty === item.id}
+                      >
+                        <span className="pips" aria-hidden="true">
+                          {levels.map((_, pip) => (
+                            <i key={pip} className={pip <= rank ? "lit" : undefined} />
+                          ))}
+                        </span>
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                </fieldset>
                 {feedback.kind === "bad" && (
-                  <p className="feedback-line" role="alert">
+                  <p className="alert" role="alert">
                     {feedback.text}
                   </p>
                 )}
-                <label htmlFor="room-code">Joining a friend?</label>
-                <div className="join-row">
+                <button
+                  className="btn primary big"
+                  onClick={launch}
+                  disabled={!character || busy}
+                >
+                  {!character
+                    ? "Pick Sam or Tish first"
+                    : busy
+                      ? "Opening your room…"
+                      : choice === "solo"
+                        ? "Start puzzle"
+                        : "Create " + (choice === "shared" ? "co-op" : "race") + " room"}
+                  <ArrowRight size={18} />
+                </button>
+                <div className="join">
+                  <label htmlFor="room-code">Got an invite code?</label>
                   <input
                     id="room-code"
                     className="code-input"
                     value={code}
                     maxLength={6}
+                    autoComplete="off"
+                    spellCheck={false}
                     onChange={(event) => {
                       setLobbyResult(null);
                       setCode(event.target.value.toUpperCase());
                     }}
-                    placeholder="Enter invite code"
+                    placeholder="ABC123"
                   />
-                  <button
-                    className="join-button"
-                    onClick={() => {
-                      if (character && lobby?.code === inviteCode)
-                        void join(inviteCode, name, character);
-                    }}
-                    disabled={
-                      busy ||
-                      !character ||
-                      !validInvite ||
-                      lobbyLoading ||
-                      !lobby ||
-                      !canChooseCharacter(character)
-                    }
-                  >
-                    Join
-                  </button>
+                  {code.trim() && (
+                    <small className="muted">Codes are six letters or numbers.</small>
+                  )}
                 </div>
-                <small>{lobbyMessage}</small>
-                {lobbyError && (
-                  <button
-                    className="lobby-retry"
-                    onClick={() => {
-                      setLobbyResult(null);
-                      setLobbyRetry((attempt) => attempt + 1);
-                    }}
-                  >
-                    Retry invite lookup
-                  </button>
-                )}
-              </div>
-            </div>
+              </>
+            )}
           </section>
         </div>
       ) : (
-        <div className="play-page">
-          <section className="play-heading">
-            <div>
-              <p className="eyebrow">
-                {room
-                  ? room.mode === "shared"
-                    ? "Shared puzzle"
-                    : "Friendly race"
-                  : "Solo practice"}{" "}
-                <span className="heading-star">✳</span>
-              </p>
-              <h1>
-                {room
-                  ? room.started
-                    ? roomHeadline
-                    : "Your room is ready"
-                  : "Find your next square."}
-              </h1>
-              <p>
-                {room
-                  ? room.started
-                    ? roomSubline
-                    : "Send the invite below; the puzzle starts when your friend joins."
-                  : "A little focus, one square at a time."}
-              </p>
+        <div className="play">
+          <div className="main-col">
+            <div className="hud">
+              <span className="chip strong">{modeLabel}</span>
+              <span className="chip">{level}</span>
+              {room && (
+                <span className={"chip live" + (online ? "" : " off")}>
+                  <i />
+                  {online ? "Live" : "Reconnecting"}
+                </span>
+              )}
+              <span className="stats">
+                <span className="stat">
+                  <small>Score</small>
+                  <b>{score}</b>
+                </span>
+                <span className="stat">
+                  <small>Misses</small>
+                  <b>{mistakes}</b>
+                </span>
+                <span className="stat">
+                  <small>Time</small>
+                  <b>{waiting ? "--:--" : time(elapsed)}</b>
+                </span>
+              </span>
             </div>
-            <div className="heading-sticker" aria-hidden="true">
-              <span className={"character-art " + activeCharacter + "-art"} />
-            </div>
-          </section>
-          <div className="game-layout">
-            <section className="play-column" aria-label="Sudoku game">
-              <div className="game-meta">
-                <div className="meta-left">
-                  <span className="live-dot" />
-                  <span>{roomLabel}</span>
-                  <span className="meta-divider">/</span>
-                  <span>{(room?.difficulty ?? difficulty).toUpperCase()}</span>
+            {room && waiting ? (
+              <section className="waiting" aria-live="polite">
+                <div className="waiting-seats">
+                  <span className={"seat-slot c-" + activeCharacter}>
+                    <Sprite who={activeCharacter} />
+                    <b>{self?.name ?? name} (you)</b>
+                  </span>
+                  <span className="seat-slot empty">
+                    <span className="empty-seat" aria-hidden="true">
+                      ?
+                    </span>
+                    <b>Open seat</b>
+                  </span>
                 </div>
-                <div className="timer">{time(elapsed)}</div>
-              </div>
-              <div className="board-frame">
-                <div className="coordinates" aria-hidden="true">
-                  {"ABCDEFGHI".split("").map((letter) => (
-                    <span key={letter}>{letter}</span>
-                  ))}
-                </div>
-                {room && !room.started ? (
+                <div>
+                  <p className="kicker">Room code</p>
                   <div
-                    className="sudoku-board concealed-board"
-                    role="status"
+                    className="code-tiles"
+                    aria-label={"Room code " + room.code.split("").join(" ")}
                   >
-                    Waiting for another player. The puzzle will appear when
-                    they join.
-                  </div>
-                ) : (
-                  <div
-                    className="sudoku-board"
-                    role="grid"
-                    aria-label={
-                      (room?.difficulty ?? difficulty) + " sudoku board"
-                    }
-                  >
-                    {board.map((value, index) => {
-                    const given = puzzle[index] !== 0;
-                    const isSelected = selected === index;
-                    const noteValues = room
-                      ? (room.notes[index] ?? [])
-                      : (soloNotes[index] ?? []);
-                    return (
-                      <button
-                        key={index}
-                        role="gridcell"
-                        aria-selected={isSelected}
-                        aria-label={
-                          "Row " +
-                          (Math.floor(index / 9) + 1) +
-                          ", column " +
-                          ((index % 9) + 1) +
-                          (given ? ", given" : "") +
-                          (value ? ", " + value : ", empty") +
-                          (noteValues.length
-                            ? ", notes " + noteValues.join(", ")
-                            : "")
-                        }
-                        className={
-                          "cell " +
-                          (given ? "given" : "editable") +
-                          (isSelected ? " selected" : "")
-                        }
-                        onClick={() => setSelected(index)}
-                        disabled={Boolean(
-                          room && (!room.started || room.winner),
-                        )}
-                      >
-                        {value ? (
-                          <span>{value}</span>
-                        ) : noteValues.length ? (
-                          <span className="cell-notes">
-                            {keypad.map((number) => (
-                              <i key={number}>
-                                {noteValues.includes(number) ? number : ""}
-                              </i>
-                            ))}
-                          </span>
-                        ) : null}
-                      </button>
-                    );
-                    })}
-                  </div>
-                )}
-              </div>
-              <div className="board-bottom">
-                <div className="feedback-line" aria-live="polite">
-                  <span className={"feedback-dot " + feedback.kind} />
-                  {feedback.text}
-                </div>
-                <div className="mistakes">
-                  Score <b>{self?.score ?? soloScore}</b>
-                  <span className="stat-divider">/</span> Miss{" "}
-                  <b>{self?.mistakes ?? soloMistakes}</b>
-                </div>
-              </div>
-              <div className="board-tools">
-                <button
-                  className={"tool-button " + (notesMode ? "tool-active" : "")}
-                  onClick={() => setNotesMode((value) => !value)}
-                  aria-pressed={notesMode}
-                  disabled={Boolean(room && !room.started)}
-                >
-                  <Pencil size={16} /> Notes <kbd>N</kbd>
-                </button>
-                <button
-                  className="tool-button"
-                  onClick={() => void move(0, true)}
-                  disabled={Boolean(room && !room.started)}
-                >
-                  <RotateCcw size={16} /> Erase notes <kbd>⌫</kbd>
-                </button>
-                <div className="tool-hint">
-                  {room
-                    ? online
-                      ? "Synced with your friend"
-                      : "Reconnecting…"
-                    : "Progress stays in this tab"}
-                </div>
-              </div>
-              <div className="number-pad" aria-label="Enter a number">
-                {keypad.map((number) => (
-                  <button
-                    key={number}
-                    className="number-key"
-                    onClick={() => void move(number)}
-                    disabled={Boolean(room && (!room.started || room.winner))}
-                  >
-                    {number}
-                  </button>
-                ))}
-              </div>
-              <div className="keyboard-hint">
-                <span>Keys:</span> <b>1–9</b> enter · <b>← ↑ → ↓</b> move ·{" "}
-                <b>N</b> notes · <b>⌫</b> erase
-              </div>
-            </section>
-            <aside className="side-panel">
-              {room ? (
-                <section className="room-sheet">
-                  <div className="room-sheet-heading">
-                    <div>
-                      <p className="eyebrow">The table</p>
-                      <h2>Room {room.code}</h2>
-                    </div>
-                    <button
-                      onClick={() => void leaveGame()}
-                      className="leave-button"
-                    >
-                      Leave <ArrowLeft size={15} />
-                    </button>
-                  </div>
-                  {!room.started && (
-                    <div className="invite-box">
-                      <label htmlFor="invite-link">INVITE LINK</label>
-                      <div>
-                        <input
-                          id="invite-link"
-                          readOnly
-                          value={
-                            typeof window === "undefined"
-                              ? ""
-                              : window.location.origin + "/?room=" + room.code
-                          }
-                        />
-                        <button
-                          onClick={() => void copyInvite()}
-                          aria-label="Copy invite link"
-                        >
-                          {copied ? (
-                            <Check size={17} />
-                          ) : (
-                            <Clipboard size={17} />
-                          )}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                  <div className="player-list">
-                    {room.seats.map((seat) => (
-                      <div
-                        className={
-                          "player-row " +
-                          (seat.id === room.selfId
-                            ? "player-self"
-                            : "player-opponent")
-                        }
-                        key={seat.id}
-                      >
-                        <span
-                          className={
-                            "player-avatar " + seat.character + "-avatar"
-                          }
-                        >
-                          {seat.name.slice(0, 1).toUpperCase()}
-                        </span>
-                        <span className="player-info">
-                          <b>
-                            {seat.name}
-                            {seat.id === room.selfId ? " (you)" : ""}
-                          </b>
-                          <small>
-                            {seat.id === room.selfId
-                              ? "Your board"
-                              : room.mode === "shared"
-                                ? "On your team"
-                                : "Their progress"}{" "}
-                            · {seat.character === "tish" ? "Tish" : "Sam"}
-                          </small>
-                        </span>
-                        <span className="player-score">
-                          <b>{seat.score}</b>
-                          <small>pts</small>
-                        </span>
-                      </div>
+                    {room.code.split("").map((letter, i) => (
+                      <span key={i}>{letter}</span>
                     ))}
                   </div>
-                  {opponent ? (
-                    <div className="progress-block">
-                      <div>
-                        <span>Your progress</span>
-                        <b>
-                          {self?.progress ?? 0}/{totalProgress(room.puzzle)}
-                        </b>
-                      </div>
-                      <div className="progress-track">
-                        <i
-                          style={{
-                            width:
-                              Math.round(
-                                ((self?.progress ?? 0) /
-                                  totalProgress(room.puzzle)) *
-                                  100,
-                              ) + "%",
-                          }}
-                        />
-                      </div>
-                      {room.mode === "race" && (
-                        <>
-                          <div className="opponent-progress-label">
-                            <span>{opponent.name}</span>
-                            <b>
-                              {opponent.progress}/{totalProgress(room.puzzle)}
-                            </b>
-                          </div>
-                          <div className="progress-track mint-track">
-                            <i
-                              style={{
-                                width:
-                                  Math.round(
-                                    (opponent.progress /
-                                      totalProgress(room.puzzle)) *
-                                      100,
-                                  ) + "%",
-                              }}
-                            />
-                          </div>
-                        </>
+                </div>
+                <div className="waiting-actions">
+                  <button className="btn primary" onClick={() => void copyInvite()}>
+                    {copied ? <Check size={17} /> : <Copy size={17} />}
+                    {copied ? "Link copied" : "Copy invite link"}
+                  </button>
+                  {canShare && (
+                    <button className="btn" onClick={() => void shareInvite()}>
+                      <Share2 size={17} /> Share
+                    </button>
+                  )}
+                </div>
+                <p className="muted small">
+                  {room.mode === "shared"
+                    ? "Co-op: one board, and the first right answer claims the square."
+                    : "Race: matching puzzles on separate boards. First to finish wins."}{" "}
+                  The grid unlocks when your friend joins.
+                </p>
+              </section>
+            ) : (
+              <div className="board-wrap">
+                <div
+                  className={"board" + (finished ? " done" : "")}
+                  role="group"
+                  aria-label={level + " sudoku board"}
+                >
+                  {digits.map((_, box) => (
+                    <div className="box" key={box}>
+                      {digits.map((__, i) =>
+                        renderCell(
+                          Math.floor(box / 3) * 27 +
+                            (box % 3) * 3 +
+                            Math.floor(i / 3) * 9 +
+                            (i % 3),
+                        ),
                       )}
                     </div>
-                  ) : (
-                    <div className="waiting-note">
-                      <span>✳</span>
-                      <p>
-                        Waiting for the other seat…
-                        <small>The puzzle starts as soon as they join.</small>
-                      </p>
+                  ))}
+                </div>
+              </div>
+            )}
+            <p className="keys-hint" hidden={waiting}>
+              <kbd>1</kbd>–<kbd>9</kbd> place · <kbd>←</kbd>
+              <kbd>↑</kbd>
+              <kbd>→</kbd>
+              <kbd>↓</kbd> move · <kbd>N</kbd> notes · <kbd>⌫</kbd> clear notes
+            </p>
+          </div>
+
+          <aside className="side-col">
+            <section className="companion">
+              <Sprite who={activeCharacter} pose={pose} />
+              <p className={"bubble " + feedback.kind} aria-live="polite">
+                {feedback.text}
+              </p>
+            </section>
+
+            {room?.started && (
+              <section className="panel versus" aria-label="Scoreboard">
+                <div className="players">
+                  {room.seats.map((seat) => (
+                    <div className={"player c-" + seat.character} key={seat.id}>
+                      <Avatar who={seat.character} />
+                      <span className="player-name">
+                        <b>
+                          {seat.name}
+                          {seat.id === room.selfId ? " (you)" : ""}
+                        </b>
+                        <small>
+                          {seat.progress} squares · {misses(seat.mistakes)}
+                        </small>
+                      </span>
+                      <span className="player-score">{seat.score}</span>
+                      {room.mode === "race" && (
+                        <span className="bar" aria-hidden="true">
+                          <i style={{ width: percent(seat.progress, toFill) }} />
+                        </span>
+                      )}
                     </div>
-                  )}
-                  <div className="activity">
-                    <b>RECENT MOVES</b>
+                  ))}
+                </div>
+                {room.mode === "shared" && (
+                  <div className="bar split" aria-hidden="true">
+                    {room.seats.map((seat) => (
+                      <i
+                        key={seat.id}
+                        className={"c-" + seat.character}
+                        style={{ width: percent(seat.progress, toFill) }}
+                      />
+                    ))}
+                  </div>
+                )}
+                {room.seats.some((seat) => seat.activity.length) && (
+                  <ul className="activity">
                     {room.seats
                       .flatMap((seat) => seat.activity)
                       .slice(0, 3)
                       .map((line, index) => (
-                        <p key={index + line}>✳ {line}</p>
+                        <li key={index + line}>{line}</li>
                       ))}
-                    {room.seats.every((seat) => !seat.activity.length) && (
-                      <p className="activity-empty">
-                        Your first moves will show up here.
-                      </p>
-                    )}
-                  </div>
-                  <div className="room-status">
-                    <span className={online ? "online-dot" : "offline-dot"} />
-                    {status}
-                  </div>
-                </section>
-              ) : (
-                <section className="solo-sheet">
-                  <div className="solo-character">
-                    <span
-                      className={"character-art " + activeCharacter + "-art"}
-                    />
-                    <div>
-                      <b>
-                        {activeCharacter === "sam" ? "Sam" : "Tish"} is with you
-                      </b>
-                      <small>{difficulty} notebook</small>
-                    </div>
-                  </div>
-                  <div className="score-note">
-                    <span className="score-spark">✳</span>
-                    <div>
-                      <b>Every square counts</b>
-                      <p>
-                        Correct fills earn points for the square’s difficulty.
-                        Wrong guesses earn none; private notes never count as
-                        answers.
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    className="leave-button"
-                    onClick={() => void newGame()}
-                  >
-                    Choose another game <ArrowRight size={15} />
+                  </ul>
+                )}
+              </section>
+            )}
+
+            {finished ? (
+              <section className="panel done-card">
+                <b>{resultTitle}</b>
+                <p className="muted">
+                  {time(elapsed)} · {score} points · {misses(mistakes)}
+                </p>
+                {!room && (
+                  <button className="btn primary" onClick={startSolo}>
+                    New {difficulty} puzzle <ArrowRight size={17} />
                   </button>
+                )}
+                <button className="btn" onClick={() => void newGame()}>
+                  Back to lobby
+                </button>
+              </section>
+            ) : (
+              !waiting && (
+                <section className="panel pad" aria-label="Number pad">
+                  <div className="tools">
+                    <button
+                      className={"tool" + (notesMode ? " on" : "")}
+                      onClick={() => setNotesMode((value) => !value)}
+                      aria-pressed={notesMode}
+                    >
+                      <Pencil size={16} /> Notes {notesMode ? "on" : "off"}
+                    </button>
+                    <button className="tool" onClick={() => void move(0, true)}>
+                      <Eraser size={16} /> Clear notes
+                    </button>
+                  </div>
+                  <div className={"keys" + (notesMode ? " noting" : "")}>
+                    {digits.map((digit, i) => (
+                      <button
+                        key={digit}
+                        className="key"
+                        onClick={() => void move(digit)}
+                        disabled={remaining[i] === 0}
+                        aria-label={
+                          (notesMode ? "Note " : "Place ") +
+                          digit +
+                          ", " +
+                          remaining[i] +
+                          " left"
+                        }
+                      >
+                        <b>{digit}</b>
+                        <small>{remaining[i] || <Check size={11} strokeWidth={3} />}</small>
+                      </button>
+                    ))}
+                  </div>
                 </section>
+              )
+            )}
+          </aside>
+        </div>
+      )}
+
+      {playing && finished && closedFor !== gameKey && (
+        <ResultDialog onDismiss={() => setClosedFor(gameKey)}>
+          <div className="sheet-body">
+            {won && (
+              <div className="confetti" aria-hidden="true">
+                {Array.from({ length: 28 }, (_, i) => {
+                  const angle = i * 2.4;
+                  const reach = 120 + ((i * 29) % 140);
+                  return (
+                    <i
+                      key={i}
+                      style={
+                        {
+                          "--x": Math.round(Math.cos(angle) * reach) + "px",
+                          "--y": Math.round(Math.sin(angle) * reach - 70) + "px",
+                          "--r": (i * 53) % 360 + "deg",
+                          "--t": (i % 6) * 60 + "ms",
+                          "--k": confettiColors[i % confettiColors.length],
+                        } as CSSProperties
+                      }
+                    />
+                  );
+                })}
+              </div>
+            )}
+            <Sprite who={activeCharacter} pose={pose} className="result-sprite" />
+            <h2 id="result-title">{resultTitle}</h2>
+            <p className="muted">{resultLine}</p>
+            <dl className="result-stats">
+              <div>
+                <dt>Time</dt>
+                <dd>{time(elapsed)}</dd>
+              </div>
+              <div>
+                <dt>Score</dt>
+                <dd>{score}</dd>
+              </div>
+              <div>
+                <dt>Misses</dt>
+                <dd>{mistakes}</dd>
+              </div>
+            </dl>
+            {opponent && (
+              <p className="muted small">
+                {opponent.name}: {opponent.score} points · {misses(opponent.mistakes)}
+              </p>
+            )}
+            <div className="result-actions">
+              {!room && (
+                <button className="btn primary big" onClick={startSolo}>
+                  New {difficulty} puzzle <ArrowRight size={18} />
+                </button>
               )}
-            </aside>
+              <button className="btn" onClick={() => void newGame()}>
+                Back to lobby
+              </button>
+              <form method="dialog">
+                <button className="btn ghost">View board</button>
+              </form>
+            </div>
           </div>
-          <footer className="page-footer">
-            <span>
-              Made for curious minds <b>♡</b>
-            </span>
-            <button onClick={() => setHelpOpen(true)}>
-              A tiny guide <ArrowRight size={13} />
-            </button>
-          </footer>
-        </div>
+        </ResultDialog>
       )}
-      {won && (
-        <div className="win-banner" role="status">
-          <span
-            className={
-              "character-art win-character " + activeCharacter + "-art"
-            }
-            aria-hidden="true"
-          />
-          A puzzle well played!{" "}
-          <button onClick={newGame}>Choose another</button>
-        </div>
-      )}
-      {helpOpen && (
-        <div
-          className="modal-backdrop"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setHelpOpen(false);
-          }}
-        >
-          <section
-            ref={modalRef}
-            className="help-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="help-title"
-          >
-            <button
-              className="modal-close"
-              onClick={() => setHelpOpen(false)}
-              aria-label="Close guide"
-            >
-              <X size={18} />
+
+      <dialog
+        ref={helpRef}
+        className="sheet help"
+        aria-labelledby="help-title"
+        onClose={() => setHelpOpen(false)}
+        onClick={(event) => {
+          if (event.target === event.currentTarget) event.currentTarget.close();
+        }}
+      >
+        <div className="sheet-body">
+          <h2 id="help-title">How to play</h2>
+          <p className="muted">
+            Fill every row, column, and 3×3 box with 1 to 9. Each number
+            appears exactly once in each.
+          </p>
+          <ul className="guide">
+            <li>
+              <User size={18} />
+              <span>
+                <b>Solo</b> Your own puzzle at your own pace.
+              </span>
+            </li>
+            <li>
+              <Users size={18} />
+              <span>
+                <b>Co-op</b> One shared board. The first right answer keeps
+                the square and its points.
+              </span>
+            </li>
+            <li>
+              <Swords size={18} />
+              <span>
+                <b>Race</b> Matching puzzles on separate boards. Watch each
+                other’s progress bar.
+              </span>
+            </li>
+            <li>
+              <Pencil size={18} />
+              <span>
+                <b>Points</b> 10 base, plus 2 for each extra candidate the
+                square had, times the difficulty. Wrong guesses earn nothing.
+              </span>
+            </li>
+          </ul>
+          <p className="keys-hint">
+            <kbd>1</kbd>–<kbd>9</kbd> place · <kbd>←</kbd>
+            <kbd>↑</kbd>
+            <kbd>→</kbd>
+            <kbd>↓</kbd> move · <kbd>N</kbd> notes · <kbd>⌫</kbd> clear notes
+          </p>
+          <form method="dialog">
+            <button className="btn primary big">
+              Got it <Check size={18} />
             </button>
-            <span className="modal-spark">✳</span>
-            <h2 id="help-title">The tiny guide</h2>
-            <p>
-              Fill each row, column, and 3×3 box with the numbers 1 through 9.
-              Every number belongs once in each.
-            </p>
-            <div className="guide-tip">
-              <b>Shared board</b>
-              <span>
-                You and your friend solve the same grid at the same time. The
-                first right answer keeps the square.
-              </span>
-            </div>
-            <div className="guide-tip">
-              <b>Friendly race</b>
-              <span>
-                You race on matching puzzles while watching each other’s
-                progress.
-              </span>
-            </div>
-            <div className="guide-tip">
-              <b>Little points</b>
-              <span>
-                Right answers earn 10 base points, plus 2 per extra possible
-                candidate before the move, multiplied by difficulty. Wrong
-                guesses earn zero.
-              </span>
-            </div>
-            <button
-              className="primary-button modal-done"
-              onClick={() => setHelpOpen(false)}
-            >
-              Got it <Check size={17} />
-            </button>
-          </section>
+          </form>
         </div>
-      )}
+      </dialog>
     </main>
   );
 }
