@@ -161,10 +161,16 @@ try {
     seats: raceSeats,
     winner: null,
   };
+  raceSeats[1].notes[40] = [2, 3];
   applyMove(race, raceSeats[0].token, 40, solution[40]);
   assert.equal(raceSeats[0].board[40], solution[40]);
   assert.equal(raceSeats[1].board[40], 0, "race boards update independently");
   assert.equal(raceSeats[1].score, 0);
+  assert.deepEqual(
+    raceSeats[1].notes[40],
+    [2, 3],
+    "race moves preserve opponent notes",
+  );
 
   const lobby = {
     ...shared,

@@ -46,7 +46,9 @@ export function applyMove(
   if (room.mode === "shared") room.sharedBoard = board;
   seat.board[index] = value;
   seat.score += points;
-  for (const player of room.seats) player.notes[index] = [];
+  if (room.mode === "shared") {
+    for (const player of room.seats) player.notes[index] = [];
+  } else seat.notes[index] = [];
   seat.activity.unshift(`${seat.name} filled a square +${points}`);
   for (const player of room.seats)
     player.activity = player.activity.slice(0, 3);
