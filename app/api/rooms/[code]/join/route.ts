@@ -24,23 +24,19 @@ export async function POST(
     return NextResponse.json({ token: seat.token, ...snapshot });
   } catch (error) {
     const message = error instanceof Error ? error.message : "";
-    const status =
-      message === "ROOM_NOT_FOUND"
-        ? 404
-        : message === "ROOM_FULL"
-          ? 409
-          : message === "UNAUTHORIZED"
-            ? 401
-            : 503;
+    let status = 503;
+    if (message === "ROOM_NOT_FOUND") status = 404;
+    else if (message === "ROOM_FULL" || message === "CHARACTER_TAKEN")
+      status = 409;
+    else if (message === "UNAUTHORIZED") status = 401;
+    let explanation = "Could not join the room.";
+    if (message === "CHARACTER_TAKEN")
+      explanation = "That character is already taken. Choose the other character.";
+    else if (message === "ROOM_FULL")
+      explanation = "This room already has two players.";
+    else if (message === "ROOM_NOT_FOUND") explanation = "Room not found.";
     return NextResponse.json(
-      {
-        error:
-          status === 409
-            ? "This room already has two players."
-            : status === 404
-              ? "Room not found."
-              : "Could not join the room.",
-      },
+      { error: explanation },
       { status },
     );
   }

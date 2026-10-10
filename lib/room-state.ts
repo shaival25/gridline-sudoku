@@ -1,4 +1,5 @@
 import { candidatesFor, scoreFor } from "@/lib/sudoku";
+import { characterOrDefault } from "@/lib/characters";
 import type { Room, Seat } from "@/lib/rooms";
 
 const cleanName = (name: unknown): string =>
@@ -6,7 +7,15 @@ const cleanName = (name: unknown): string =>
 
 export function addSeat(room: Room, seat: Seat): Seat {
   if (room.started || room.seats.length >= 2) throw new Error("ROOM_FULL");
+  const character = characterOrDefault(seat.character);
+  if (
+    room.seats.some(
+      (player) => characterOrDefault(player.character) === character,
+    )
+  )
+    throw new Error("CHARACTER_TAKEN");
   seat.name = cleanName(seat.name) || "Player";
+  seat.character = character;
   seat.board = [...room.puzzle];
   room.seats.push(seat);
   room.started = room.seats.length === 2;
@@ -75,6 +84,8 @@ export function updateNotes(
   );
   if (!seat) throw new Error("UNAUTHORIZED");
   if (
+    !room.started ||
+    room.winner ||
     !Number.isInteger(index) ||
     index < 0 ||
     index >= 81 ||

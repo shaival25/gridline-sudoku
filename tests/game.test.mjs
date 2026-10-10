@@ -188,9 +188,44 @@ try {
     seats: [seat("host", "host")],
     winner: null,
   };
-  addSeat(lobby, seat("guest", "guest"));
+  const legacyHost = lobby.seats[0];
+  const takenCharacterSeat = { ...seat("guest", "guest"), character: "sam" };
+  assert.throws(
+    () => addSeat(lobby, takenCharacterSeat),
+    /CHARACTER_TAKEN/,
+    "a duplicate character is rejected",
+  );
+  assert.equal(
+    lobby.seats.length,
+    1,
+    "a rejected guest does not change the roster",
+  );
+  assert.equal(lobby.started, false, "a rejected guest does not start the room");
+  assert.equal(
+    legacyHost.character,
+    undefined,
+    "a rejected seat leaves legacy data untouched",
+  );
+  assert.throws(
+    () => updateNotes(lobby, legacyHost.token, 40, [3]),
+    /INVALID_MOVE/,
+    "notes cannot be saved before the room starts",
+  );
+  assert.deepEqual(legacyHost.notes, {});
+  const guest = { ...seat("guest", "guest"), character: "tish" };
+  addSeat(lobby, guest);
   assert.equal(lobby.started, true, "a second seat starts the room");
   assert.ok(lobby.startedAt);
+  assert.equal(
+    characterOrDefault(legacyHost.character),
+    "sam",
+    "legacy host characters default to Sam",
+  );
+  assert.equal(
+    guest.character,
+    "tish",
+    "the second player keeps the distinct character",
+  );
   assert.throws(
     () => addSeat(lobby, seat("third", "third")),
     /ROOM_FULL/,

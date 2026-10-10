@@ -254,6 +254,13 @@ button:disabled {
 .character-choice:hover {
   transform: translateY(-2px) rotate(-0.3deg);
 }
+.character-choice:disabled {
+  opacity: 0.62;
+  cursor: not-allowed;
+}
+.character-choice:disabled:hover {
+  transform: none;
+}
 .sam-choice {
   background: linear-gradient(135deg, var(--paper) 72%, var(--soft) 72%);
 }
@@ -562,6 +569,13 @@ button:disabled {
   color: var(--muted);
   font-size: 9px;
 }
+.lobby-retry {
+  margin-top: 5px;
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 800;
+  text-decoration: underline;
+}
 .play-page {
   padding-top: 23px;
 }
@@ -669,6 +683,17 @@ button:disabled {
   border: 2px solid var(--ink);
   border-radius: 2px;
   background: var(--paper-raised);
+}
+.concealed-board {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  color: var(--muted);
+  background: var(--paper-raised);
+  font-size: 14px;
+  line-height: 1.6;
+  text-align: center;
 }
 .cell {
   min-width: 0;

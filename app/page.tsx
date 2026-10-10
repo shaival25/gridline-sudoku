@@ -23,7 +23,7 @@ import {
   type Difficulty,
   type Mode,
 } from "@/lib/sudoku";
-import type { PublicRoom } from "@/lib/rooms";
+import type { PublicLobby, PublicRoom } from "@/lib/rooms";
 import { isCharacter, type Character } from "@/lib/characters";
 
 type Feedback = { text: string; kind: "good" | "bad" | "plain" };
@@ -65,6 +65,12 @@ export default function Home() {
   const [soloNotes, setSoloNotes] = useState<Record<number, number[]>>({});
   const [room, setRoom] = useState<PublicRoom | null>(null);
   const [code, setCode] = useState("");
+  const [lobbyResult, setLobbyResult] = useState<{
+    code: string;
+    lobby?: PublicLobby;
+    error?: string;
+  } | null>(null);
+  const [lobbyRetry, setLobbyRetry] = useState(0);
   const [token, setToken] = useState("");
   const [selected, setSelected] = useState(40);
   const [notesMode, setNotesMode] = useState(false);
@@ -92,6 +98,20 @@ export default function Home() {
   const opponent = room?.seats.find((seat) => seat.id !== room.selfId);
   const activeCharacter = self?.character ?? character ?? "sam";
   const playing = Boolean(room || startedAt);
+  const inviteCode = code.trim().toUpperCase();
+  const validInvite = /^[A-Z0-9]{6}$/.test(inviteCode);
+  const lobby = lobbyResult?.code === inviteCode ? lobbyResult.lobby : null;
+  const lobbyLoading = validInvite && lobbyResult?.code !== inviteCode;
+  const lobbyError =
+    lobbyResult?.code === inviteCode ? lobbyResult.error : undefined;
+  const canChooseCharacter = (value: Character): boolean => {
+    if (!validInvite) return true;
+    if (!lobby) return false;
+    return (
+      lobby.availableCharacters.includes(value) ||
+      lobby.selfCharacter === value
+    );
+  };
   const won = room
     ? room.winner === room.selfId || room.winner === "draw"
     : board.every(Boolean);
@@ -167,6 +187,52 @@ export default function Home() {
       window.clearTimeout(timer);
     };
   }, [acceptRoom, room?.code, startedAt, token]);
+
+  useEffect(() => {
+    if (playing || !validInvite) return;
+    let cancelled = false;
+    let timer = 0;
+    const poll = async (): Promise<void> => {
+      try {
+        const savedToken = localStorage.getItem(tokenKey(inviteCode));
+        const result = await request<PublicLobby>(
+          "/api/rooms/" + inviteCode + "/lobby",
+          {
+            cache: "no-store",
+            headers: savedToken
+              ? { authorization: "Bearer " + savedToken }
+              : undefined,
+          },
+        );
+        if (cancelled) return;
+        setLobbyResult({ code: inviteCode, lobby: result });
+        setCharacter((current) => {
+          let selected = current;
+          if (
+            !selected ||
+            (!result.availableCharacters.includes(selected) &&
+              result.selfCharacter !== selected)
+          )
+            selected = result.selfCharacter ?? null;
+          if (selected) localStorage.setItem("gridline-character", selected);
+          else localStorage.removeItem("gridline-character");
+          return selected;
+        });
+        timer = window.setTimeout(() => void poll(), 1200);
+      } catch (error) {
+        if (cancelled) return;
+        setLobbyResult({
+          code: inviteCode,
+          error: error instanceof Error ? error.message : "Couldn’t load the invite.",
+        });
+      }
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [inviteCode, lobbyRetry, playing, validInvite]);
 
   const saveName = (value: string): void => {
     const clean = value.slice(0, 20);
@@ -293,6 +359,8 @@ export default function Home() {
     roomRef.current = null;
     setToken("");
     ownedRoom.current = null;
+    setCode("");
+    setLobbyResult(null);
     setSoloPuzzle(generated.puzzle);
     setSoloSolution(generated.solution);
     setSoloBoard(generated.puzzle);
@@ -327,6 +395,8 @@ export default function Home() {
     setToken("");
     ownedRoom.current = null;
     setStartedAt(null);
+    setCode("");
+    setLobbyResult(null);
     window.history.replaceState({}, "", window.location.pathname);
     setStatus("Back at the table.");
   };
@@ -463,6 +533,7 @@ export default function Home() {
     const onKey = (event: KeyboardEvent): void => {
       if (
         !playing ||
+        (roomRef.current && !roomRef.current.started) ||
         event.target instanceof HTMLInputElement ||
         event.target instanceof HTMLTextAreaElement ||
         helpOpen
@@ -547,6 +618,15 @@ export default function Home() {
       .padStart(2, "0") +
     ":" +
     (seconds % 60).toString().padStart(2, "0");
+  let lobbyMessage = status;
+  if (lobbyLoading) lobbyMessage = "Checking invite…";
+  else if (lobbyError) lobbyMessage = lobbyError + " Use Retry to check again.";
+  else if (code.trim() && !validInvite)
+    lobbyMessage = "Enter a six-character invite code.";
+  else if (validInvite && !lobby)
+    lobbyMessage = "Enter a six-character invite code.";
+  else if (lobby && !lobby.availableCharacters.length && !lobby.selfCharacter)
+    lobbyMessage = "No characters are available in this room.";
   const newGame = async (): Promise<void> => {
     if (room) await leaveGame();
     setStartedAt(null);
@@ -554,6 +634,8 @@ export default function Home() {
     setSoloBoard(starterPuzzle);
     setSoloPuzzle(starterPuzzle);
     setSoloNotes({});
+    setCode("");
+    setLobbyResult(null);
     setStatus("Choose a character, then pick your next game.");
   };
 
@@ -626,15 +708,23 @@ export default function Home() {
                 (character === "sam" ? " is-picked" : "")
               }
               onClick={() => {
+                if (!canChooseCharacter("sam")) return;
                 setCharacter("sam");
                 localStorage.setItem("gridline-character", "sam");
               }}
+              disabled={!canChooseCharacter("sam")}
               aria-pressed={character === "sam"}
             >
               <span className="character-art sam-art" aria-hidden="true" />
               <span className="choice-copy">
                 <b>Sam</b>
-                <small>Sunny side up. Ready to solve.</small>
+                <small>
+                  {validInvite && lobby && !canChooseCharacter("sam")
+                    ? "Taken by " +
+                      (lobby.seats.find((seat) => seat.character === "sam")
+                        ?.name ?? "another player")
+                    : "Sunny side up. Ready to solve."}
+                </small>
               </span>
               <span className="choice-check" aria-hidden="true">
                 {character === "sam" ? "✓" : ""}
@@ -649,15 +739,23 @@ export default function Home() {
                 (character === "tish" ? " is-picked" : "")
               }
               onClick={() => {
+                if (!canChooseCharacter("tish")) return;
                 setCharacter("tish");
                 localStorage.setItem("gridline-character", "tish");
               }}
+              disabled={!canChooseCharacter("tish")}
               aria-pressed={character === "tish"}
             >
               <span className="character-art tish-art" aria-hidden="true" />
               <span className="choice-copy">
                 <b>Tish</b>
-                <small>Cool pencil, clever moves.</small>
+                <small>
+                  {validInvite && lobby && !canChooseCharacter("tish")
+                    ? "Taken by " +
+                      (lobby.seats.find((seat) => seat.character === "tish")
+                        ?.name ?? "another player")
+                    : "Cool pencil, clever moves."}
+                </small>
               </span>
               <span className="choice-check" aria-hidden="true">
                 {character === "tish" ? "✓" : ""}
@@ -766,23 +864,42 @@ export default function Home() {
                     className="code-input"
                     value={code}
                     maxLength={6}
-                    onChange={(event) =>
-                      setCode(event.target.value.toUpperCase())
-                    }
+                    onChange={(event) => {
+                      setLobbyResult(null);
+                      setCode(event.target.value.toUpperCase());
+                    }}
                     placeholder="Enter invite code"
                   />
                   <button
                     className="join-button"
                     onClick={() => {
-                      if (character)
-                        void join(code.trim().toUpperCase(), name, character);
+                      if (character && lobby?.code === inviteCode)
+                        void join(inviteCode, name, character);
                     }}
-                    disabled={busy || !character || !code.trim()}
+                    disabled={
+                      busy ||
+                      !character ||
+                      !validInvite ||
+                      lobbyLoading ||
+                      !lobby ||
+                      !canChooseCharacter(character)
+                    }
                   >
                     Join
                   </button>
                 </div>
-                <small>{status}</small>
+                <small>{lobbyMessage}</small>
+                {lobbyError && (
+                  <button
+                    className="lobby-retry"
+                    onClick={() => {
+                      setLobbyResult(null);
+                      setLobbyRetry((attempt) => attempt + 1);
+                    }}
+                  >
+                    Retry invite lookup
+                  </button>
+                )}
               </div>
             </div>
           </section>
@@ -835,14 +952,23 @@ export default function Home() {
                     <span key={letter}>{letter}</span>
                   ))}
                 </div>
-                <div
-                  className="sudoku-board"
-                  role="grid"
-                  aria-label={
-                    (room?.difficulty ?? difficulty) + " sudoku board"
-                  }
-                >
-                  {board.map((value, index) => {
+                {room && !room.started ? (
+                  <div
+                    className="sudoku-board concealed-board"
+                    role="status"
+                  >
+                    Waiting for another player. The puzzle will appear when
+                    they join.
+                  </div>
+                ) : (
+                  <div
+                    className="sudoku-board"
+                    role="grid"
+                    aria-label={
+                      (room?.difficulty ?? difficulty) + " sudoku board"
+                    }
+                  >
+                    {board.map((value, index) => {
                     const given = puzzle[index] !== 0;
                     const isSelected = selected === index;
                     const noteValues = room
@@ -887,8 +1013,9 @@ export default function Home() {
                         ) : null}
                       </button>
                     );
-                  })}
-                </div>
+                    })}
+                  </div>
+                )}
               </div>
               <div className="board-bottom">
                 <div className="feedback-line" aria-live="polite">
@@ -906,12 +1033,14 @@ export default function Home() {
                   className={"tool-button " + (notesMode ? "tool-active" : "")}
                   onClick={() => setNotesMode((value) => !value)}
                   aria-pressed={notesMode}
+                  disabled={Boolean(room && !room.started)}
                 >
                   <Pencil size={16} /> Notes <kbd>N</kbd>
                 </button>
                 <button
                   className="tool-button"
                   onClick={() => void move(0, true)}
+                  disabled={Boolean(room && !room.started)}
                 >
                   <RotateCcw size={16} /> Erase notes <kbd>⌫</kbd>
                 </button>

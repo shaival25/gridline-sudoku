@@ -61,6 +61,15 @@ export type PublicRoom = {
   winner: string | null;
   version: number;
 };
+export type PublicLobby = {
+  code: string;
+  mode: Mode;
+  difficulty: Difficulty;
+  started: boolean;
+  seats: { name: string; character: Character }[];
+  selfCharacter?: Character;
+  availableCharacters: Character[];
+};
 
 const randomId = (length: number): string =>
   Array.from(
@@ -170,6 +179,7 @@ export async function getPublicRoom(
   if (!seat) return null;
   const board =
     current.room.mode === "shared" ? current.room.sharedBoard : seat.board;
+  const hidden = !current.room.started;
   const seats = current.room.seats.map((player) => ({
     id: player.id,
     name: player.name,
@@ -188,9 +198,9 @@ export async function getPublicRoom(
       code,
       mode: current.room.mode,
       difficulty: current.room.difficulty,
-      puzzle: current.room.puzzle,
-      board,
-      notes: seat.notes,
+      puzzle: hidden ? Array<number>(81).fill(0) : current.room.puzzle,
+      board: hidden ? Array<number>(81).fill(0) : board,
+      notes: hidden ? {} : seat.notes,
       seats,
       selfId: seat.id,
       started: current.room.started,
@@ -199,6 +209,35 @@ export async function getPublicRoom(
       version: current.version,
     },
     version: current.version,
+  };
+}
+
+export async function getPublicLobby(
+  code: string,
+  token = "",
+): Promise<PublicLobby | null> {
+  const current = await read(code);
+  if (!current) return null;
+  const ownSeat = current.room.seats.find(
+    (seat) => seat.active && seat.token === token,
+  );
+  const seats = current.room.seats.map((seat) => ({
+    name: seat.name,
+    character: characterOrDefault(seat.character),
+  }));
+  const taken = new Set(seats.map((seat) => seat.character));
+  return {
+    code,
+    mode: current.room.mode,
+    difficulty: current.room.difficulty,
+    started: current.room.started,
+    seats,
+    ...(ownSeat
+      ? { selfCharacter: characterOrDefault(ownSeat.character) }
+      : {}),
+    availableCharacters: (["sam", "tish"] as const).filter(
+      (character) => !taken.has(character),
+    ),
   };
 }
 
