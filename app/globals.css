@@ -182,16 +182,16 @@ button:disabled {
 }
 .title-doodle {
   position: absolute;
-  right: 5%;
+  right: 0;
   top: 11px;
-  width: 95px;
+  width: 60px;
   color: var(--accent);
   transform: rotate(8deg);
 }
 .pencil-sketch {
   position: absolute;
   top: 34px;
-  left: 8%;
+  left: 0;
   width: 48px;
   height: 72px;
   color: var(--accent);
