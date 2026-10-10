@@ -1,0 +1,195 @@
+import assert from "node:assert/strict";
+import { createServer } from "vite";
+
+const vite = await createServer({
+  configFile: false,
+  server: { middlewareMode: true },
+  resolve: { alias: { "@": process.cwd() } },
+});
+try {
+  const { candidatesFor, countSolutions, generatePuzzle, scoreFor } =
+    await vite.ssrLoadModule("/lib/sudoku.ts");
+  const { addSeat, applyMove, removeSeat, updateNotes } =
+    await vite.ssrLoadModule("/lib/room-state.ts");
+
+  for (const difficulty of ["easy", "medium", "hard", "expert"]) {
+    const puzzle = generatePuzzle(difficulty);
+    assert.equal(
+      countSolutions(puzzle.puzzle),
+      1,
+      difficulty + " puzzle must have one solution",
+    );
+    assert.equal(puzzle.solution.length, 81);
+    for (let row = 0; row < 9; row += 1) {
+      assert.deepEqual(
+        new Set(puzzle.solution.slice(row * 9, row * 9 + 9)),
+        new Set([1, 2, 3, 4, 5, 6, 7, 8, 9]),
+      );
+      assert.deepEqual(
+        new Set(
+          Array.from(
+            { length: 9 },
+            (_, column) => puzzle.solution[row + column * 9],
+          ),
+        ),
+        new Set([1, 2, 3, 4, 5, 6, 7, 8, 9]),
+      );
+    }
+    for (let boxRow = 0; boxRow < 3; boxRow += 1)
+      for (let boxColumn = 0; boxColumn < 3; boxColumn += 1) {
+        const values = Array.from(
+          { length: 9 },
+          (_, index) =>
+            puzzle.solution[
+              boxRow * 27 +
+                boxColumn * 3 +
+                Math.floor(index / 3) * 9 +
+                (index % 3)
+            ],
+        );
+        assert.deepEqual(new Set(values), new Set([1, 2, 3, 4, 5, 6, 7, 8, 9]));
+      }
+  }
+  assert.equal(
+    countSolutions([1, 1, ...Array(79).fill(0)]),
+    0,
+    "duplicate givens must be rejected",
+  );
+
+  const solution = [
+    ..."534678912672195348198342567859761423426853791713924856961537284287419635345286179",
+  ].map(Number);
+  const puzzle = [...solution];
+  puzzle[40] = 0;
+  puzzle[41] = 0;
+  const seat = (id, token) => ({
+    id,
+    token,
+    name: id,
+    score: 0,
+    mistakes: 0,
+    board: [...puzzle],
+    notes: {},
+    activity: [],
+    active: true,
+  });
+  const first = seat("first", "one"),
+    second = seat("second", "two");
+  const shared = {
+    code: "ABC123",
+    mode: "shared",
+    difficulty: "medium",
+    puzzle,
+    solution,
+    sharedBoard: [...puzzle],
+    seats: [first, second],
+    started: true,
+    startedAt: Date.now(),
+    winner: null,
+    createdAt: Date.now(),
+  };
+  updateNotes(shared, first.token, 40, [3, 3, 20, 2]);
+  assert.deepEqual(
+    first.notes[40],
+    [3, 2],
+    "notes are unique, private, and limited to digits 1-9",
+  );
+  updateNotes(shared, second.token, 40, [8]);
+  applyMove(shared, first.token, 40, 9);
+  assert.equal(first.score, 0, "wrong answers award no points");
+  assert.equal(first.mistakes, 1);
+  applyMove(shared, first.token, 40, solution[40]);
+  const earned = first.score;
+  applyMove(shared, second.token, 40, solution[40]);
+  assert.equal(first.score, earned, "one cell awards points only once");
+  assert.equal(second.score, 0);
+  assert.deepEqual(first.notes[40], []);
+  assert.deepEqual(
+    second.notes[40],
+    [],
+    "a confirmed fill clears both players' private notes",
+  );
+
+  const winnerSeats = [
+    seat("leader", "leader-token"),
+    seat("filler", "filler-token"),
+  ];
+  const winnerPuzzle = [...solution];
+  winnerPuzzle[40] = 0;
+  const winnerRoom = {
+    ...shared,
+    puzzle: winnerPuzzle,
+    sharedBoard: [...winnerPuzzle],
+    seats: winnerSeats,
+    winner: null,
+  };
+  winnerSeats[0].board = [...winnerPuzzle];
+  winnerSeats[1].board = [...winnerPuzzle];
+  winnerSeats[0].score = 500;
+  applyMove(winnerRoom, winnerSeats[1].token, 40, solution[40]);
+  assert.equal(
+    winnerRoom.winner,
+    winnerSeats[0].id,
+    "shared winner is the highest scorer, even if someone else fills the last square",
+  );
+
+  const drawSeats = [seat("first", "one"), seat("second", "two")];
+  const drawRoom = {
+    ...shared,
+    puzzle: [...solution],
+    sharedBoard: [...solution],
+    seats: drawSeats,
+    winner: null,
+  };
+  drawRoom.puzzle[40] = 0;
+  drawRoom.sharedBoard[40] = 0;
+  drawSeats[0].board = [...drawRoom.puzzle];
+  drawSeats[1].board = [...drawRoom.puzzle];
+  drawSeats[0].score = scoreFor(
+    drawRoom.difficulty,
+    candidatesFor(drawRoom.sharedBoard, 40).length,
+  );
+  applyMove(drawRoom, drawSeats[1].token, 40, solution[40]);
+  assert.equal(drawRoom.winner, "draw", "equal shared scores finish as a draw");
+
+  const raceSeats = [seat("first", "one"), seat("second", "two")];
+  const race = {
+    ...shared,
+    mode: "race",
+    puzzle,
+    sharedBoard: [...puzzle],
+    seats: raceSeats,
+    winner: null,
+  };
+  applyMove(race, raceSeats[0].token, 40, solution[40]);
+  assert.equal(raceSeats[0].board[40], solution[40]);
+  assert.equal(raceSeats[1].board[40], 0, "race boards update independently");
+  assert.equal(raceSeats[1].score, 0);
+
+  const lobby = {
+    ...shared,
+    started: false,
+    startedAt: null,
+    seats: [seat("host", "host")],
+    winner: null,
+  };
+  addSeat(lobby, seat("guest", "guest"));
+  assert.equal(lobby.started, true, "a second seat starts the room");
+  assert.ok(lobby.startedAt);
+  assert.throws(
+    () => addSeat(lobby, seat("third", "third")),
+    /ROOM_FULL/,
+    "room remains capped at two seats",
+  );
+  removeSeat(race, raceSeats[1].token);
+  assert.equal(race.seats.length, 2, "a started room keeps its locked roster");
+  assert.equal(raceSeats[1].active, false);
+  assert.throws(
+    () => applyMove(race, raceSeats[1].token, 41, solution[41]),
+    /UNAUTHORIZED/,
+    "a player cannot keep moving after leaving",
+  );
+  console.log("Sudoku generation and room transitions passed.");
+} finally {
+  await vite.close();
+}
