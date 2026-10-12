@@ -311,7 +311,6 @@ export default function Home() {
   const mistakes = self?.mistakes ?? soloMistakes;
   const toFill = totalProgress(puzzle);
   const gameKey = room?.code ?? startedAt;
-  const selectedValue = board[selected] ?? 0;
   const remaining = useMemo(
     () => digits.map((digit) => 9 - board.filter((v) => v === digit).length),
     [board],
@@ -974,7 +973,6 @@ export default function Home() {
     const peer =
       !isSelected &&
       (row === selRow || column === selColumn || boxOf(index) === selBox);
-    const same = !isSelected && value !== 0 && value === selectedValue;
     const written = value ? [] : (notes[index] ?? []);
     // Hide notes the board has already ruled out.
     const live = written.length ? candidatesFor(board, index) : [];
@@ -989,7 +987,6 @@ export default function Home() {
           (given ? " given" : value ? " filled" : "") +
           (isSelected ? " sel" : "") +
           (peer ? " peer" : "") +
-          (same ? " same" : "") +
           (hit && fx?.kind === "bad" ? " miss" : "")
         }
         aria-label={
@@ -1031,7 +1028,7 @@ export default function Home() {
           ) : shown.length ? (
             <span className="notes">
               {digits.map((digit) => (
-                <i key={digit} className={digit === selectedValue ? "hl" : undefined}>
+                <i key={digit}>
                   {shown.includes(digit) ? digit : ""}
                 </i>
               ))}

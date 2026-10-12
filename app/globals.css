@@ -782,9 +782,6 @@ kbd {
 .cell.peer {
   background: var(--accent-tint);
 }
-.cell.same {
-  background: var(--accent-soft);
-}
 .cell.sel {
   background: var(--accent);
   color: var(--on-accent);
@@ -818,10 +815,6 @@ kbd {
   place-items: center;
   border-radius: 4px;
   font-style: normal;
-}
-.notes i.hl:not(:empty) {
-  background: var(--accent);
-  color: var(--on-accent);
 }
 .wrong-digit {
   color: var(--bad);
