@@ -7,7 +7,13 @@ import {
   type Difficulty,
   type Mode,
 } from "@/lib/sudoku";
-import { addSeat, applyMove, removeSeat, updateNotes } from "@/lib/room-state";
+import {
+  addSeat,
+  applyMove,
+  projectPublicRoom,
+  removeSeat,
+  updateNotes,
+} from "@/lib/room-state";
 import {
   characterOrDefault,
   type Character,
@@ -173,43 +179,8 @@ export async function getPublicRoom(
 ): Promise<{ room: PublicRoom; version: number } | null> {
   const current = await read(code);
   if (!current) return null;
-  const seat = current.room.seats.find(
-    (player) => player.token === token && player.active,
-  );
-  if (!seat) return null;
-  const board =
-    current.room.mode === "shared" ? current.room.sharedBoard : seat.board;
-  const hidden = !current.room.started;
-  const seats = current.room.seats.map((player) => ({
-    id: player.id,
-    name: player.name,
-    character: characterOrDefault(player.character),
-    score: player.score,
-    mistakes: player.mistakes,
-    progress: player.board.reduce(
-      (count, value, index) =>
-        count + (current.room.puzzle[index] === 0 && value !== 0 ? 1 : 0),
-      0,
-    ),
-    activity: player.activity.slice(0, 3),
-  }));
-  return {
-    room: {
-      code,
-      mode: current.room.mode,
-      difficulty: current.room.difficulty,
-      puzzle: hidden ? Array<number>(81).fill(0) : current.room.puzzle,
-      board: hidden ? Array<number>(81).fill(0) : board,
-      notes: hidden ? {} : seat.notes,
-      seats,
-      selfId: seat.id,
-      started: current.room.started,
-      startedAt: current.room.startedAt,
-      winner: current.room.winner,
-      version: current.version,
-    },
-    version: current.version,
-  };
+  const room = projectPublicRoom(current.room, code, token, current.version);
+  return room ? { room, version: current.version } : null;
 }
 
 export async function getPublicLobby(
@@ -265,11 +236,19 @@ export async function enterMove(
   token: string,
   index: number,
   value: number,
-): Promise<void> {
-  await updateRoom(code, (room) => {
-    applyMove(room, token, index, value);
-    return { room, result: undefined };
+): Promise<{
+  room: PublicRoom;
+  version: number;
+  outcome: "correct" | "incorrect" | "occupied";
+  points: number;
+}> {
+  const updated = await updateRoom(code, (room) => {
+    const result = applyMove(room, token, index, value);
+    return { room, result };
   });
+  const room = projectPublicRoom(updated.room, code, token, updated.version);
+  if (!room) throw new Error("UNAUTHORIZED");
+  return { room, version: updated.version, ...updated.result };
 }
 
 export async function saveNotes(
@@ -277,11 +256,14 @@ export async function saveNotes(
   token: string,
   index: number,
   values: unknown,
-): Promise<void> {
-  await updateRoom(code, (room) => {
+): Promise<{ room: PublicRoom; version: number }> {
+  const updated = await updateRoom(code, (room) => {
     updateNotes(room, token, index, values);
     return { room, result: undefined };
   });
+  const room = projectPublicRoom(updated.room, code, token, updated.version);
+  if (!room) throw new Error("UNAUTHORIZED");
+  return { room, version: updated.version };
 }
 
 export async function leaveRoom(code: string, token: string): Promise<void> {

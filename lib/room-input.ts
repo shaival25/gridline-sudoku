@@ -10,7 +10,55 @@ export function latestRoom(
   current: PublicRoom | null,
   snapshot: PublicRoom,
 ): PublicRoom {
-  return !current || current.version <= snapshot.version ? snapshot : current;
+  return !current || current.version < snapshot.version ? snapshot : current;
+}
+
+export async function consumeRoomStream(
+  body: ReadableStream<Uint8Array>,
+  onSnapshot: (room: PublicRoom) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let pending = "";
+  let complete = false;
+  const readLine = (line: string): void => {
+    if (!line || signal.aborted) return;
+    const message = JSON.parse(line) as { room?: PublicRoom; ping?: boolean };
+    if (message.room && Number.isInteger(message.room.version))
+      onSnapshot(message.room);
+  };
+  const cancel = (): void => {
+    void reader.cancel().catch(() => undefined);
+  };
+  signal.addEventListener("abort", cancel, { once: true });
+  if (signal.aborted) cancel();
+  try {
+    while (!signal.aborted) {
+      const { done, value } = await reader.read();
+      if (signal.aborted) {
+        complete = true;
+        break;
+      }
+      if (done) {
+        complete = true;
+        break;
+      }
+      pending += decoder.decode(value, { stream: true });
+      const lines = pending.split("\n");
+      pending = lines.pop() ?? "";
+      for (const line of lines) readLine(line);
+    }
+    if (signal.aborted) complete = true;
+    else {
+      pending += decoder.decode();
+      readLine(pending);
+    }
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    if (!complete) await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
 }
 
 export function visibleRoom(

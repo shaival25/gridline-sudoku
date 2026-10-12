@@ -1,9 +1,50 @@
 import { candidatesFor, scoreFor } from "@/lib/sudoku";
 import { characterOrDefault } from "@/lib/characters";
-import type { Room, Seat } from "@/lib/rooms";
+import type { PublicRoom, Room, Seat } from "@/lib/rooms";
 
 const cleanName = (name: unknown): string =>
   typeof name === "string" ? name.trim().slice(0, 20) : "";
+
+export function projectPublicRoom(
+  room: Room,
+  code: string,
+  token: string,
+  version: number,
+): PublicRoom | null {
+  const seat = room.seats.find(
+    (player) => player.token === token && player.active,
+  );
+  if (!seat) return null;
+  const board = room.mode === "shared" ? room.sharedBoard : seat.board;
+  const hidden = !room.started;
+  const seats = room.seats.map((player) => ({
+    id: player.id,
+    name: player.name,
+    character: characterOrDefault(player.character),
+    score: player.score,
+    mistakes: player.mistakes,
+    progress: player.board.reduce(
+      (count, value, index) =>
+        count + (room.puzzle[index] === 0 && value !== 0 ? 1 : 0),
+      0,
+    ),
+    activity: player.activity.slice(0, 3),
+  }));
+  return {
+    code,
+    mode: room.mode,
+    difficulty: room.difficulty,
+    puzzle: hidden ? Array<number>(81).fill(0) : room.puzzle,
+    board: hidden ? Array<number>(81).fill(0) : board,
+    notes: hidden ? {} : seat.notes,
+    seats,
+    selfId: seat.id,
+    started: room.started,
+    startedAt: room.startedAt,
+    winner: room.winner,
+    version,
+  };
+}
 
 export function addSeat(room: Room, seat: Seat): Seat {
   if (room.started || room.seats.length >= 2) throw new Error("ROOM_FULL");
@@ -28,7 +69,7 @@ export function applyMove(
   token: string,
   index: number,
   value: number,
-): void {
+): { outcome: "correct" | "incorrect" | "occupied"; points: number } {
   const seat = room.seats.find(
     (player) => player.token === token && player.active,
   );
@@ -45,10 +86,11 @@ export function applyMove(
   )
     throw new Error("INVALID_MOVE");
   const board = room.mode === "shared" ? room.sharedBoard : seat.board;
-  if (room.puzzle[index] || board[index]) return;
+  if (room.puzzle[index] || board[index])
+    return { outcome: "occupied", points: 0 };
   if (room.solution[index] !== value) {
     seat.mistakes += 1;
-    return;
+    return { outcome: "incorrect", points: 0 };
   }
   const points = scoreFor(room.difficulty, candidatesFor(board, index).length);
   board[index] = value;
@@ -71,6 +113,7 @@ export function applyMove(
           ? first!.id
           : second!.id;
   }
+  return { outcome: "correct", points };
 }
 
 export function updateNotes(

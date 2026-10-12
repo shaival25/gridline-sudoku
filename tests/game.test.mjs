@@ -11,7 +11,7 @@ try {
     await vite.ssrLoadModule("/lib/sudoku.ts");
   const { addSeat, applyMove, removeSeat, updateNotes } =
     await vite.ssrLoadModule("/lib/room-state.ts");
-  const { latestRoom, toggleNote, visibleRoom } =
+  const { consumeRoomStream, latestRoom, toggleNote, visibleRoom } =
     await vite.ssrLoadModule("/lib/room-input.ts");
   const { characterOrDefault, isCharacter } =
     await vite.ssrLoadModule("/lib/characters.ts");
@@ -129,6 +129,11 @@ try {
     "lobby snapshots never reveal pending puzzle input",
   );
   assert.equal(
+    latestRoom(publicRoom, { ...publicRoom, version: 2 }),
+    publicRoom,
+    "equal-version snapshots do not replace current room state",
+  );
+  assert.equal(
     latestRoom(publicRoom, { ...publicRoom, version: 1 }),
     publicRoom,
     "older polls cannot replace a confirmed snapshot",
@@ -170,12 +175,15 @@ try {
     "notes are unique, private, and limited to digits 1-9",
   );
   updateNotes(shared, second.token, 40, [8]);
-  applyMove(shared, first.token, 40, 9);
+  const wrongMove = applyMove(shared, first.token, 40, 9);
+  assert.deepEqual(wrongMove, { outcome: "incorrect", points: 0 });
   assert.equal(first.score, 0, "wrong answers award no points");
   assert.equal(first.mistakes, 1);
-  applyMove(shared, first.token, 40, solution[40]);
+  const winningMove = applyMove(shared, first.token, 40, solution[40]);
+  assert.equal(winningMove.outcome, "correct");
   const earned = first.score;
-  applyMove(shared, second.token, 40, solution[40]);
+  const duplicateMove = applyMove(shared, second.token, 40, solution[40]);
+  assert.deepEqual(duplicateMove, { outcome: "occupied", points: 0 });
   assert.equal(first.score, earned, "one cell awards points only once");
   assert.equal(second.score, 0);
   assert.deepEqual(first.notes[40], []);
@@ -183,6 +191,140 @@ try {
     second.notes[40],
     [],
     "a confirmed fill clears both players' private notes",
+  );
+  const parallelPuzzle = [...puzzle];
+  parallelPuzzle[42] = 0;
+  const parallelRoom = {
+    ...shared,
+    puzzle: parallelPuzzle,
+    sharedBoard: [...parallelPuzzle],
+    seats: [seat("parallel-a", "parallel-a"), seat("parallel-b", "parallel-b")],
+    winner: null,
+  };
+  parallelRoom.seats[0].board = [...parallelPuzzle];
+  parallelRoom.seats[1].board = [...parallelPuzzle];
+  const [moveA, moveB] = await Promise.all([
+    Promise.resolve().then(() =>
+      applyMove(parallelRoom, "parallel-a", 40, solution[40]),
+    ),
+    Promise.resolve().then(() =>
+      applyMove(parallelRoom, "parallel-b", 41, solution[41]),
+    ),
+  ]);
+  assert.equal(moveA.outcome, "correct");
+  assert.equal(moveB.outcome, "correct");
+  assert.equal(parallelRoom.seats[0].score, moveA.points);
+  assert.equal(parallelRoom.seats[1].score, moveB.points);
+  const claimed = applyMove(parallelRoom, "parallel-b", 40, solution[40]);
+  assert.deepEqual(claimed, { outcome: "occupied", points: 0 });
+
+  const { projectPublicRoom } = await vite.ssrLoadModule("/lib/room-state.ts");
+  first.notes[40] = [3];
+  second.notes[40] = [8];
+  const firstView = projectPublicRoom(shared, shared.code, first.token, 7);
+  const secondView = projectPublicRoom(shared, shared.code, second.token, 7);
+  assert.deepEqual(firstView.notes[40], [3]);
+  assert.deepEqual(secondView.notes[40], [8]);
+  assert.equal(firstView.version, 7);
+  assert.equal("solution" in firstView, false);
+  assert.equal("token" in firstView.seats[0], false);
+  const raceFirst = seat("race-first", "race-first");
+  const raceSecond = seat("race-second", "race-second");
+  raceFirst.board[40] = solution[40];
+  raceSecond.board[41] = solution[41];
+  const raceView = projectPublicRoom(
+    { ...shared, mode: "race", seats: [raceFirst, raceSecond] },
+    shared.code,
+    raceFirst.token,
+    7,
+  );
+  assert.equal(raceView.board[40], solution[40]);
+  assert.equal(
+    raceView.board[41],
+    0,
+    "race snapshots contain only the current seat's board",
+  );
+  assert.equal(projectPublicRoom(shared, shared.code, "revoked", 8), null);
+  const hiddenView = projectPublicRoom(
+    { ...shared, started: false },
+    shared.code,
+    first.token,
+    8,
+  );
+  assert.equal(hiddenView.puzzle.every((value) => value === 0), true);
+  assert.equal(hiddenView.board.every((value) => value === 0), true);
+  assert.deepEqual(hiddenView.notes, {});
+
+  const streamRoom = { ...firstView, version: 9 };
+  const streamLine = new TextEncoder().encode(
+    JSON.stringify({ room: streamRoom, version: 9 }) + '\n{"ping":true}\n',
+  );
+  const streamed = [];
+  const chunkedBody = new ReadableStream({
+    start(controller) {
+      controller.enqueue(streamLine.slice(0, 17));
+      controller.enqueue(streamLine.slice(17));
+      controller.close();
+    },
+  });
+  await consumeRoomStream(
+    chunkedBody,
+    (snapshot) => streamed.push(snapshot),
+    new AbortController().signal,
+  );
+  assert.deepEqual(streamed, [streamRoom]);
+  let streamCancelled = false;
+  const abortController = new AbortController();
+  const waitingBody = new ReadableStream({
+    cancel() {
+      streamCancelled = true;
+    },
+  });
+  const consuming = consumeRoomStream(
+    waitingBody,
+    () => assert.fail("an empty stream cannot yield a room"),
+    abortController.signal,
+  );
+  abortController.abort();
+  await consuming;
+  assert.equal(
+    streamCancelled,
+    true,
+    "aborting a room stream cancels its reader",
+  );
+  let alreadyAbortedCancelled = false;
+  const alreadyAborted = new AbortController();
+  alreadyAborted.abort();
+  await consumeRoomStream(
+    new ReadableStream({
+      cancel() {
+        alreadyAbortedCancelled = true;
+      },
+    }),
+    () => assert.fail("an aborted stream cannot yield a snapshot"),
+    alreadyAborted.signal,
+  );
+  assert.equal(alreadyAbortedCancelled, true);
+  let malformedCancelled = false;
+  const malformedBody = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode("{invalid}\n"));
+    },
+    cancel() {
+      malformedCancelled = true;
+    },
+  });
+  await assert.rejects(
+    consumeRoomStream(
+      malformedBody,
+      () => assert.fail("a malformed room frame cannot yield a snapshot"),
+      new AbortController().signal,
+    ),
+  );
+  assert.equal(
+    malformedCancelled,
+    true,
+    "parser errors cancel the response reader",
   );
 
   const winnerSeats = [

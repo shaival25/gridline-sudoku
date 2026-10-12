@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { enterMove, getPublicRoom } from "@/lib/rooms";
+import { enterMove } from "@/lib/rooms";
 
 type Context = { params: Promise<{ code: string }> };
 export async function POST(
@@ -14,19 +14,18 @@ export async function POST(
         { error: "Player session required." },
         { status: 401 },
       );
-    await enterMove(
+    const result = await enterMove(
       code.toUpperCase(),
       body.token,
       Number(body.index),
       Number(body.value),
     );
-    const snapshot = await getPublicRoom(code.toUpperCase(), body.token);
-    return snapshot
-      ? NextResponse.json(snapshot)
-      : NextResponse.json(
-          { error: "Player session not found." },
-          { status: 401 },
-        );
+    return NextResponse.json({
+      room: result.room,
+      version: result.version,
+      outcome: result.outcome,
+      points: result.points,
+    });
   } catch (error) {
     const message = error instanceof Error ? error.message : "";
     const status =

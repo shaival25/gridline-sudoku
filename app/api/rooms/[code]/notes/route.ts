@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getPublicRoom, saveNotes } from "@/lib/rooms";
+import { saveNotes } from "@/lib/rooms";
 
 type Context = { params: Promise<{ code: string }> };
 export async function POST(
@@ -14,19 +14,13 @@ export async function POST(
         { error: "Player session required." },
         { status: 401 },
       );
-    await saveNotes(
+    const result = await saveNotes(
       code.toUpperCase(),
       body.token,
       Number(body.index),
       body.values,
     );
-    const snapshot = await getPublicRoom(code.toUpperCase(), body.token);
-    return snapshot
-      ? NextResponse.json(snapshot)
-      : NextResponse.json(
-          { error: "Player session not found." },
-          { status: 401 },
-        );
+    return NextResponse.json(result);
   } catch {
     return NextResponse.json(
       { error: "Could not save notes." },
