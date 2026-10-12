@@ -77,6 +77,46 @@ export type PublicLobby = {
   availableCharacters: Character[];
 };
 
+const roomCache = new Map<
+  string,
+  { room: Room; version: number; cachedAt: number }
+>();
+const roomCacheTtl = 500;
+const roomCacheLimit = 100;
+let roomCacheRevision = 0;
+
+function cacheRoom(
+  code: string,
+  room: Room,
+  version: number,
+  readRevision = roomCacheRevision,
+): void {
+  if (readRevision !== roomCacheRevision) return;
+  const cached = roomCache.get(code);
+  if (cached && cached.version > version) return;
+  roomCache.delete(code);
+  roomCache.set(code, {
+    room: structuredClone(room),
+    version,
+    cachedAt: Date.now(),
+  });
+  if (roomCache.size > roomCacheLimit)
+    roomCache.delete(roomCache.keys().next().value!);
+  roomCacheRevision += 1;
+}
+
+function cachedRoom(
+  code: string,
+): { room: Room; version: number } | null {
+  const cached = roomCache.get(code);
+  if (!cached) return null;
+  if (Date.now() - cached.cachedAt >= roomCacheTtl) {
+    roomCache.delete(code);
+    return null;
+  }
+  return { room: cached.room, version: cached.version };
+}
+
 const randomId = (length: number): string =>
   Array.from(
     crypto.getRandomValues(new Uint8Array(length)),
@@ -132,20 +172,23 @@ export async function createRoom(input: {
       version: 0,
       updatedAt: room.createdAt,
     });
+  cacheRoom(room.code, room, 0);
   return { room, seat };
 }
 
 async function read(
   code: string,
 ): Promise<{ room: Room; version: number } | null> {
+  const readRevision = roomCacheRevision;
   const result = await getDb()
     .select()
     .from(rooms)
     .where(eq(rooms.code, code))
     .get();
-  return result
-    ? { room: JSON.parse(result.state) as Room, version: result.version }
-    : null;
+  if (!result) return null;
+  const room = JSON.parse(result.state) as Room;
+  cacheRoom(code, room, result.version, readRevision);
+  return { room, version: result.version };
 }
 
 export async function updateRoom<T>(
@@ -155,20 +198,35 @@ export async function updateRoom<T>(
   ) => { room: Room; result: T } | Promise<{ room: Room; result: T }>,
 ): Promise<{ room: Room; version: number; result: T }> {
   for (let attempt = 0; attempt < 8; attempt += 1) {
-    const current = await read(code);
+    const cached = attempt === 0 ? cachedRoom(code) : null;
+    let current = cached ?? (await read(code));
     if (!current) throw new Error("ROOM_NOT_FOUND");
-    const { room, result } = await change(current.room);
+    let changed: { room: Room; result: T };
+    try {
+      changed = await change(structuredClone(current.room));
+    } catch (error) {
+      if (!cached) throw error;
+      current = await read(code);
+      if (!current) throw new Error("ROOM_NOT_FOUND");
+      changed = await change(structuredClone(current.room));
+    }
     const updated = await getDb()
       .update(rooms)
       .set({
-        state: JSON.stringify(room),
+        state: JSON.stringify(changed.room),
         version: current.version + 1,
         updatedAt: Date.now(),
       })
       .where(and(eq(rooms.code, code), eq(rooms.version, current.version)))
       .run();
-    if (updated.meta.changes === 1)
-      return { room, version: current.version + 1, result };
+    if (updated.meta.changes === 1) {
+      cacheRoom(code, changed.room, current.version + 1);
+      return {
+        room: changed.room,
+        version: current.version + 1,
+        result: changed.result,
+      };
+    }
   }
   throw new Error("ROOM_BUSY");
 }

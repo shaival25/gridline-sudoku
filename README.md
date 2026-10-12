@@ -8,4 +8,6 @@ Rooms and moves are stored in the `rooms` D1 table. Each room update uses a vers
 
 Multiplayer numbers and notes appear locally before the server responds. Pending inputs survive room snapshots, while scores and winners use confirmed server results. Writes on different cells proceed concurrently; notes on the same cell stay ordered, and leaving a room invalidates its outstanding responses. Authenticated room streams send changed snapshots after roughly 100 ms D1 checks, with faster polling during reconnects.
 
+Mutations can reuse a room snapshot read within the previous 500 ms to avoid an extra D1 read. Every write still checks the authoritative D1 version, and conflicts reload current state before retrying.
+
 The board supports number keys, wrapping arrow navigation, pencil notes, and clearing notes with Backspace. Selecting a square highlights its row, column, box, and matching digits; notes the board has already ruled out are hidden; the number pad shows how many of each digit remain. The chosen character reacts to play using the six poses in its sprite sheet (idle, run, jump, fall, cheer, sad). Room notes are private to each seat. Light and dark preferences are stored locally and default to the system theme.
