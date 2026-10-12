@@ -11,6 +11,8 @@ try {
     await vite.ssrLoadModule("/lib/sudoku.ts");
   const { addSeat, applyMove, removeSeat, updateNotes } =
     await vite.ssrLoadModule("/lib/room-state.ts");
+  const { latestRoom, toggleNote, visibleRoom } =
+    await vite.ssrLoadModule("/lib/room-input.ts");
   const { characterOrDefault, isCharacter } =
     await vite.ssrLoadModule("/lib/characters.ts");
 
@@ -97,6 +99,70 @@ try {
     winner: null,
     createdAt: Date.now(),
   };
+  const publicRoom = {
+    code: shared.code,
+    mode: "shared",
+    difficulty: "medium",
+    puzzle: [...puzzle],
+    board: [...puzzle],
+    notes: { 40: [2] },
+    seats: [],
+    selfId: "first",
+    started: true,
+    startedAt: Date.now(),
+    winner: null,
+    version: 2,
+  };
+  const pendingInputs = {
+    moves: { 40: { value: 3, id: 1 } },
+    notes: { 41: { values: [4], id: 2 } },
+  };
+  const pendingView = visibleRoom(publicRoom, pendingInputs);
+  assert.equal(pendingView.board[40], 3, "pending guesses display immediately");
+  assert.equal(pendingView.notes[40][0], 2);
+  assert.deepEqual(pendingView.notes[41], [4]);
+  assert.equal(publicRoom.board[40], 0, "overlays leave confirmed room data intact");
+  assert.deepEqual(publicRoom.notes[40], [2]);
+  assert.equal(
+    visibleRoom({ ...publicRoom, started: false }, pendingInputs).board[40],
+    0,
+    "lobby snapshots never reveal pending puzzle input",
+  );
+  assert.equal(
+    latestRoom(publicRoom, { ...publicRoom, version: 1 }),
+    publicRoom,
+    "older polls cannot replace a confirmed snapshot",
+  );
+  const nextPublicRoom = { ...publicRoom, version: 3 };
+  assert.equal(
+    visibleRoom(nextPublicRoom, pendingInputs).board[40],
+    3,
+    "pending input survives a newer poll while the square remains empty",
+  );
+  const claimedRoom = {
+    ...nextPublicRoom,
+    board: nextPublicRoom.board.map((item, index) =>
+      index === 40 ? solution[40] : item,
+    ),
+  };
+  assert.equal(
+    visibleRoom(claimedRoom, pendingInputs).board[40],
+    solution[40],
+    "an authoritative competing claim hides a pending guess",
+  );
+  assert.equal(
+    visibleRoom({ ...nextPublicRoom, winner: "first" }, pendingInputs).board[
+      40
+    ],
+    0,
+    "finished rooms never display an unconfirmed guess",
+  );
+  assert.deepEqual(toggleNote(toggleNote([], 4), 7), [4, 7]);
+  assert.deepEqual(
+    toggleNote(toggleNote(toggleNote([], 4), 7), 4),
+    [7],
+    "rapid note toggles compose against the latest local intent",
+  );
   updateNotes(shared, first.token, 40, [3, 3, 20, 2]);
   assert.deepEqual(
     first.notes[40],

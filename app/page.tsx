@@ -34,6 +34,12 @@ import {
   type Mode,
 } from "@/lib/sudoku";
 import type { PublicLobby, PublicRoom } from "@/lib/rooms";
+import {
+  latestRoom,
+  toggleNote,
+  visibleRoom,
+  type PendingRoomInputs,
+} from "@/lib/room-input";
 import { isCharacter, type Character } from "@/lib/characters";
 
 type Feedback = { text: string; kind: "good" | "bad" | "plain" };
@@ -232,6 +238,11 @@ export default function Home() {
   const [soloBoard, setSoloBoard] = useState<Board>(starterPuzzle);
   const [soloNotes, setSoloNotes] = useState<Record<number, number[]>>({});
   const [room, setRoom] = useState<PublicRoom | null>(null);
+  const [roomGeneration, setRoomGeneration] = useState(0);
+  const [pendingInputs, setPendingInputsState] = useState<PendingRoomInputs>({
+    moves: {},
+    notes: {},
+  });
   const [code, setCode] = useState("");
   const [lobbyResult, setLobbyResult] = useState<{
     code: string;
@@ -259,13 +270,18 @@ export default function Home() {
   const [reaction, setReaction] = useState<Pose | null>(null);
   const [closedFor, setClosedFor] = useState<string | number | null>(null);
   const roomRef = useRef(room);
+  const pendingInputsRef = useRef(pendingInputs);
+  const roomLifecycle = useRef(0);
+  const roomWriteQueue = useRef(Promise.resolve());
+  const inputSequence = useRef(0);
   const ownedRoom = useRef<{ code: string; token: string } | null>(null);
   const helpRef = useRef<HTMLDialogElement>(null);
   const fxTimer = useRef(0);
 
-  const board = room?.board ?? soloBoard;
+  const visible = room ? visibleRoom(room, pendingInputs) : null;
+  const board = visible?.board ?? soloBoard;
   const puzzle = room?.puzzle ?? soloPuzzle;
-  const notes = room ? room.notes : soloNotes;
+  const notes = visible?.notes ?? soloNotes;
   const self = room?.seats.find((seat) => seat.id === room.selfId);
   const opponent = room?.seats.find((seat) => seat.id !== room.selfId);
   const activeCharacter = self?.character ?? character ?? "sam";
@@ -320,11 +336,19 @@ export default function Home() {
   }
 
   const acceptRoom = useCallback((snapshot: PublicRoom): void => {
-    if (!roomRef.current || roomRef.current.version <= snapshot.version) {
-      roomRef.current = snapshot;
-      setRoom(snapshot);
-    }
+    const accepted = latestRoom(roomRef.current, snapshot);
+    roomRef.current = accepted;
+    setRoom(accepted);
   }, []);
+
+  const clearRoomInputs = (): void => {
+    roomLifecycle.current += 1;
+    setRoomGeneration(roomLifecycle.current);
+    roomWriteQueue.current = Promise.resolve();
+    const empty = { moves: {}, notes: {} };
+    pendingInputsRef.current = empty;
+    setPendingInputsState(empty);
+  };
 
   const pulse = useCallback((next: Fx, nextPose: Pose): void => {
     setFx(next);
@@ -392,13 +416,16 @@ export default function Home() {
     if (!roomCode || !token) return;
     let cancelled = false;
     let timer = 0;
+    const generation = roomGeneration;
+    const active = (): boolean =>
+      !cancelled && generation === roomLifecycle.current;
     const poll = async (): Promise<void> => {
       try {
         const fresh = await request<{ room: PublicRoom }>(
           "/api/rooms/" + roomCode,
           { headers: { authorization: "Bearer " + token } },
         );
-        if (!cancelled) {
+        if (active()) {
           if (!roomRef.current?.started && fresh.room.started)
             setFeedback({
               text: "Your friend is here. Let’s play!",
@@ -415,16 +442,16 @@ export default function Home() {
           setOnline(true);
         }
       } catch {
-        if (!cancelled) setOnline(false);
+        if (active()) setOnline(false);
       }
-      if (!cancelled) timer = window.setTimeout(() => void poll(), 800);
+      if (active()) timer = window.setTimeout(() => void poll(), 800);
     };
     timer = window.setTimeout(() => void poll(), 800);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [acceptRoom, room?.code, startedAt, token]);
+  }, [acceptRoom, room?.code, roomGeneration, startedAt, token]);
 
   useEffect(() => {
     if (playing || !validInvite) return;
@@ -484,6 +511,7 @@ export default function Home() {
     localStorage.setItem("gridline-character", value);
   };
   const loadRoom = useCallback((snapshot: Snapshot): void => {
+    clearRoomInputs();
     roomRef.current = snapshot.room;
     setRoom(snapshot.room);
     const joinedSeat = snapshot.room.seats.find(
@@ -590,6 +618,7 @@ export default function Home() {
   };
   const startSolo = (): void => {
     if (!character) return;
+    clearRoomInputs();
     const generated = generatePuzzle(difficulty);
     setRoom(null);
     roomRef.current = null;
@@ -616,6 +645,16 @@ export default function Home() {
   };
   const leaveGame = async (): Promise<void> => {
     const current = ownedRoom.current;
+    clearRoomInputs();
+    setRoom(null);
+    roomRef.current = null;
+    setToken("");
+    ownedRoom.current = null;
+    setStartedAt(null);
+    setElapsed(0);
+    setCode("");
+    setLobbyResult(null);
+    window.history.replaceState({}, "", window.location.pathname);
     if (current) {
       try {
         await request("/api/rooms/" + current.code + "/leave", {
@@ -627,14 +666,6 @@ export default function Home() {
       }
       localStorage.removeItem(tokenKey(current.code));
     }
-    setRoom(null);
-    roomRef.current = null;
-    setToken("");
-    ownedRoom.current = null;
-    setStartedAt(null);
-    setCode("");
-    setLobbyResult(null);
-    window.history.replaceState({}, "", window.location.pathname);
   };
   const leaveInvite = (): void => {
     setCode("");
@@ -657,29 +688,42 @@ export default function Home() {
         (!current && currentBoard.every(Boolean))
       )
         return;
-      if (erase) {
-        if (current) {
-          try {
-            const saved = await request<{ room: PublicRoom }>(
-              "/api/rooms/" + current.code + "/notes",
-              {
-                method: "POST",
-                body: JSON.stringify({ token, index: selected, values: [] }),
-              },
-            );
-            acceptRoom(saved.room);
-          } catch {
-            setOnline(false);
-          }
-        } else setSoloNotes((old) => ({ ...old, [selected]: [] }));
-        return;
-      }
-      if (notesMode) {
-        if (current) {
-          const existing = current.notes[selected] ?? [];
-          const values = existing.includes(value)
-            ? existing.filter((item) => item !== value)
-            : [...existing, value];
+      const setPending = (next: PendingRoomInputs): void => {
+        pendingInputsRef.current = next;
+        setPendingInputsState(next);
+      };
+      const clearPending = <K extends keyof PendingRoomInputs,>(
+        kind: K,
+        id: number,
+      ): void => {
+        const entries = pendingInputsRef.current[kind];
+        if (entries[selected]?.id !== id) return;
+        const next = { ...entries };
+        delete next[selected];
+        setPending({ ...pendingInputsRef.current, [kind]: next });
+      };
+      const queue = (save: () => Promise<void>): void => {
+        const queued = roomWriteQueue.current.then(save, save);
+        roomWriteQueue.current = queued.then(() => undefined, () => undefined);
+      };
+      if (current && pendingInputsRef.current.moves[selected]) return;
+      if (current && (erase || notesMode)) {
+        const existing =
+          pendingInputsRef.current.notes[selected]?.values ??
+          current.notes[selected] ??
+          [];
+        const values = erase ? [] : toggleNote(existing, value);
+        const generation = roomLifecycle.current;
+        const id = ++inputSequence.current;
+        setPending({
+          ...pendingInputsRef.current,
+          notes: {
+            ...pendingInputsRef.current.notes,
+            [selected]: { values, id },
+          },
+        });
+        queue(async () => {
+          if (generation !== roomLifecycle.current) return;
           try {
             const saved = await request<{ room: PublicRoom }>(
               "/api/rooms/" + current.code + "/notes",
@@ -688,53 +732,80 @@ export default function Home() {
                 body: JSON.stringify({ token, index: selected, values }),
               },
             );
+            if (generation !== roomLifecycle.current) return;
             acceptRoom(saved.room);
+            clearPending("notes", id);
+            setOnline(true);
           } catch {
+            if (generation !== roomLifecycle.current) return;
+            clearPending("notes", id);
             setOnline(false);
           }
-        } else
-          setSoloNotes((old) => {
-            const values = old[selected] ?? [];
-            return {
-              ...old,
-              [selected]: values.includes(value)
-                ? values.filter((item) => item !== value)
-                : [...values, value],
-            };
-          });
+        });
+        return;
+      }
+      if (erase) {
+        setSoloNotes((old) => ({ ...old, [selected]: [] }));
+        return;
+      }
+      if (notesMode) {
+        setSoloNotes((old) => ({
+          ...old,
+          [selected]: toggleNote(old[selected] ?? [], value),
+        }));
         return;
       }
       if (current) {
-        const before = current.seats.find((seat) => seat.id === current.selfId);
-        try {
-          const updated = await request<{ room: PublicRoom }>(
-            "/api/rooms/" + current.code + "/move",
-            {
-              method: "POST",
-              body: JSON.stringify({ token, index: selected, value }),
-            },
-          );
-          acceptRoom(updated.room);
-          setOnline(true);
-          const after = updated.room.seats.find(
-            (seat) => seat.id === updated.room.selfId,
-          );
-          if ((after?.mistakes ?? 0) > (before?.mistakes ?? 0))
-            fumble(selected, value);
-          else if (updated.room.board[selected] === value)
-            celebrate(
-              updated.room.board,
-              selected,
-              value,
-              (after?.score ?? 0) - (before?.score ?? 0),
+        const generation = roomLifecycle.current;
+        const id = ++inputSequence.current;
+        setPending({
+          ...pendingInputsRef.current,
+          moves: {
+            ...pendingInputsRef.current.moves,
+            [selected]: { value, id },
+          },
+        });
+        const save = async (): Promise<void> => {
+          if (generation !== roomLifecycle.current) return;
+          const latest = roomRef.current;
+          if (!latest || latest.code !== current.code || latest.board[selected]) {
+            clearPending("moves", id);
+            return;
+          }
+          const before = latest.seats.find((seat) => seat.id === latest.selfId);
+          try {
+            const updated = await request<{ room: PublicRoom }>(
+              "/api/rooms/" + current.code + "/move",
+              {
+                method: "POST",
+                body: JSON.stringify({ token, index: selected, value }),
+              },
             );
-        } catch {
-          setOnline(false);
-          setFeedback({
-            text: "That move couldn’t reach the room. Reconnecting…",
-            kind: "bad",
-          });
-        }
+            if (generation !== roomLifecycle.current) return;
+            acceptRoom(updated.room);
+            clearPending("moves", id);
+            setOnline(true);
+            const after = updated.room.seats.find(
+              (seat) => seat.id === updated.room.selfId,
+            );
+            const points = (after?.score ?? 0) - (before?.score ?? 0);
+            if ((after?.mistakes ?? 0) > (before?.mistakes ?? 0))
+              fumble(selected, value);
+            else if (updated.room.board[selected] === value && points > 0)
+              celebrate(updated.room.board, selected, value, points);
+          } catch {
+            if (generation !== roomLifecycle.current) return;
+            clearPending("moves", id);
+            setOnline(false);
+            setFeedback({
+              text: "That move couldn’t reach the room. Reconnecting…",
+              kind: "bad",
+            });
+          }
+        };
+        const queued = roomWriteQueue.current.then(save, save);
+        roomWriteQueue.current = queued.then(() => undefined, () => undefined);
+        await queued;
       } else if (soloSolution[selected] === value) {
         const points = scoreFor(
           difficulty,
@@ -835,8 +906,8 @@ export default function Home() {
     helpRef.current?.showModal();
     setHelpOpen(true);
   };
-  const newGame = async (): Promise<void> => {
-    if (room) await leaveGame();
+  const newGame = (): void => {
+    if (room) void leaveGame();
     setStartedAt(null);
     setElapsed(0);
     setSoloBoard(starterPuzzle);
