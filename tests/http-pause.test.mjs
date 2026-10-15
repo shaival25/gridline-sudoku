@@ -1,0 +1,55 @@
+import assert from 'node:assert/strict';
+const base = process.env.GRIDLINE_TEST_URL ?? 'http://127.0.0.1:5173';
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function req(path, body, token) {
+  const response = await fetch(base + '/api/rooms' + path, body ? {method: 'POST', headers: {'content-type':'application/json'}, body:JSON.stringify(body)} : {headers:{authorization:'Bearer '+token}});
+  const data = await response.json();
+  return {status:response.status, ...data};
+}
+for (const mode of ['shared','race']) {
+ const a = await req('', {action:'create',mode,difficulty:'easy',name:'QA one',character:'sam'});
+ assert.equal(a.status,201,JSON.stringify(a));
+ const path = '/'+a.room.code;
+ const b = await req(path+'/join',{name:'QA two',character:'tish'});
+ assert.equal(b.status,200,JSON.stringify(b));
+ let sa=0,sb=0;
+ const presence = (player, focused, sequence) => req(path+'/presence',{token:player.token,session:player.room.presenceSession,sequence,focused});
+ await presence(a,true,++sa);
+ const started = await presence(b,true,++sb);
+ assert.equal(started.room.paused,false);
+ assert.ok(started.room.board.some(Boolean));
+ await sleep(1100);
+ const paused = await presence(a,false,++sa);
+ assert.equal(paused.room.paused,true);
+ const other = await req(path,null,b.token);
+ assert.equal(other.room.paused,true);
+ assert.ok(other.room.board.every(v=>v===0));
+ assert.ok(other.room.puzzle.every(v=>v===0));
+ const frozen=other.room.clock.elapsedMs;
+ const cell=started.room.puzzle.findIndex(v=>v===0);
+ assert.equal((await req(path+'/move',{token:b.token,index:cell,value:1})).status,409);
+ assert.equal((await req(path+'/notes',{token:b.token,index:cell,values:[1]})).status,409);
+ await sleep(1100);
+ assert.equal((await req(path,null,b.token)).room.clock.elapsedMs,frozen);
+ const stale=await presence(a,true,sa-1);
+ assert.equal(stale.room.paused,true,'out-of-order focus cannot resume');
+ const resumed=await presence(a,true,++sa);
+ assert.equal(resumed.room.paused,false);
+ assert.equal(resumed.room.clock.elapsedMs,frozen);
+ await presence(a,false,++sa);
+ await presence(b,false,++sb);
+ assert.equal((await presence(a,true,++sa)).room.paused,true,'one returning alone stays paused');
+ assert.equal((await presence(b,true,++sb)).room.paused,false);
+ await sleep(6100);
+ const disconnected=await req(path,null,b.token);
+ assert.equal(disconnected.room.paused,true,'expired leases pause server without browser timers');
+ assert.equal((await presence(a,true,++sa)).room.paused,true);
+ assert.equal((await presence(b,true,++sb)).room.paused,false);
+ const absentBeforeTakeover = await presence(a,false,++sa);
+ await sleep(30);
+ const takeover=await req(path+'/join',{token:a.token,name:'QA one',character:'sam'});
+ assert.notEqual(takeover.room.presenceSession,a.room.presenceSession);
+ assert.equal(takeover.room.seats.find(s=>s.id===a.room.selfId).awaySince, absentBeforeTakeover.room.seats.find(s=>s.id===a.room.selfId).awaySince, 'rejoining without focus cannot reset the absence deadline');
+ assert.equal((await presence(a,true,++sa)).room.paused,true,'old tab cannot revive replaced session');
+ console.log(mode+': real HTTP create/join, focus pause, both-board redaction, move/note denial, frozen time, ordered events, both returns, disconnect/reconnect and old-tab rejection passed.');
+}

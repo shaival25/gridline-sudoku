@@ -33,13 +33,15 @@ export async function POST(
         ? 404
         : message === "UNAUTHORIZED"
           ? 401
-          : message === "INVALID_MOVE"
+          : message === "GAME_PAUSED"
+            ? 409
+            : message === "INVALID_MOVE"
             ? 400
             : 503;
     return NextResponse.json(
       {
         error:
-          status === 400
+          status === 409 ? "Game paused. Both players must return before playing." : status === 400
             ? "That move is not available."
             : "Could not save the move.",
       },

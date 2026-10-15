@@ -13,6 +13,8 @@ import {
   projectPublicRoom,
   removeSeat,
   updateNotes,
+  syncRoomClock,
+  updatePresence,
 } from "@/lib/room-state";
 import {
   characterOrDefault,
@@ -20,7 +22,11 @@ import {
   isCharacter,
 } from "@/lib/characters";
 
+export type Presence = { session: string; sequence: number; focused: boolean; lastSeenAt: number; awaySince?: number | null };
+export type RoomClock = { elapsedMs: number; runningSince: number | null };
+
 export type Seat = {
+  presence?: Presence;
   id: string;
   token: string;
   name: string;
@@ -33,6 +39,8 @@ export type Seat = {
   active: boolean;
 };
 export type Room = {
+  clock?: RoomClock;
+  winnerReason?: "forfeit";
   code: string;
   mode: Mode;
   difficulty: Difficulty;
@@ -46,6 +54,12 @@ export type Room = {
   createdAt: number;
 };
 export type PublicRoom = {
+  paused: boolean;
+  winnerReason?: "forfeit";
+  forfeitAt: number | null;
+  clock: RoomClock;
+  serverNow: number;
+  presenceSession: string;
   code: string;
   mode: Mode;
   difficulty: Difficulty;
@@ -58,6 +72,8 @@ export type PublicRoom = {
     character: Character;
     score: number;
     mistakes: number;
+    ready: boolean;
+    awaySince: number | null;
     progress: number;
     activity: string[];
   }[];
@@ -139,6 +155,7 @@ export function newSeat(name: string, character: Character = "sam"): Seat {
     notes: {},
     activity: [],
     active: true,
+    presence: { session: randomId(24), sequence: 0, focused: false, lastSeenAt: Date.now() },
   };
 }
 
@@ -163,6 +180,7 @@ export async function createRoom(input: {
     startedAt: null,
     winner: null,
     createdAt: Date.now(),
+    clock: { elapsedMs: 0, runningSince: null },
   };
   await getDb()
     .insert(rooms)
@@ -203,13 +221,18 @@ export async function updateRoom<T>(
     if (!current) throw new Error("ROOM_NOT_FOUND");
     let changed: { room: Room; result: T };
     try {
-      changed = await change(structuredClone(current.room));
+      const next = structuredClone(current.room);
+      syncRoomClock(next);
+      changed = await change(next);
     } catch (error) {
       if (!cached) throw error;
       current = await read(code);
       if (!current) throw new Error("ROOM_NOT_FOUND");
-      changed = await change(structuredClone(current.room));
+      const next = structuredClone(current.room);
+      syncRoomClock(next);
+      changed = await change(next);
     }
+    syncRoomClock(changed.room);
     const updated = await getDb()
       .update(rooms)
       .set({
@@ -235,8 +258,16 @@ export async function getPublicRoom(
   code: string,
   token: string,
 ): Promise<{ room: PublicRoom; version: number } | null> {
-  const current = await read(code);
+  let current = await read(code);
   if (!current) return null;
+  if (!current.room.seats.some((seat) => seat.active && seat.token === token)) return null;
+  // Persist lease expiry using the same CAS as moves, so all clients agree.
+  const checked = structuredClone(current.room);
+  syncRoomClock(checked);
+  if (JSON.stringify(checked) !== JSON.stringify(current.room)) {
+    const updated = await updateRoom(code, (room) => ({ room, result: undefined }));
+    current = { room: updated.room, version: updated.version };
+  }
   const room = projectPublicRoom(current.room, code, token, current.version);
   return room ? { room, version: current.version } : null;
 }
@@ -281,7 +312,11 @@ export async function joinRoom(
       const existing = room.seats.find(
         (seat) => seat.token === returningToken && seat.active,
       );
-      if (existing) return { room, result: existing };
+      if (existing) {
+        // Rejoining takes over this seat; delayed events from the old tab are ignored.
+        existing.presence = { session: randomId(24), sequence: 0, focused: false, lastSeenAt: Date.now(), awaySince: existing.presence?.awaySince ?? Date.now() };
+        return { room, result: existing };
+      }
     }
     const seat = newSeat(validName(nameInput), character);
     return { room, result: addSeat(room, seat) };
@@ -317,6 +352,18 @@ export async function saveNotes(
 ): Promise<{ room: PublicRoom; version: number }> {
   const updated = await updateRoom(code, (room) => {
     updateNotes(room, token, index, values);
+    return { room, result: undefined };
+  });
+  const room = projectPublicRoom(updated.room, code, token, updated.version);
+  if (!room) throw new Error("UNAUTHORIZED");
+  return { room, version: updated.version };
+}
+
+export async function savePresence(
+  code: string, token: string, session: string, sequence: number, focused: boolean,
+): Promise<{ room: PublicRoom; version: number }> {
+  const updated = await updateRoom(code, (room) => {
+    updatePresence(room, token, session, sequence, focused);
     return { room, result: undefined };
   });
   const room = projectPublicRoom(updated.room, code, token, updated.version);

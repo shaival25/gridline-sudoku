@@ -83,6 +83,7 @@ try {
     notes: {},
     activity: [],
     active: true,
+    presence: { session: id, sequence: 1, focused: true, lastSeenAt: Date.now() },
   });
   const first = seat("first", "one"),
     second = seat("second", "two");

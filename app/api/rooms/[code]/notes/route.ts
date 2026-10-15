@@ -21,7 +21,9 @@ export async function POST(
       body.values,
     );
     return NextResponse.json(result);
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && error.message === "GAME_PAUSED")
+      return NextResponse.json({ error: "Game paused. Both players must return before playing." }, { status: 409 });
     return NextResponse.json(
       { error: "Could not save notes." },
       { status: 400 },

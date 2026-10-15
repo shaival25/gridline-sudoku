@@ -18,6 +18,7 @@ import {
   Copy,
   Eraser,
   Moon,
+  Pause,
   Pencil,
   Share2,
   Sun,
@@ -264,6 +265,15 @@ export default function Home() {
   const [helpOpen, setHelpOpen] = useState(false);
   const [dark, setDark] = useState(false);
   const [elapsed, setElapsed] = useState(0);
+  const [focused, setFocused] = useState(true);
+  const [presenceConfirmed, setPresenceConfirmed] = useState(false);
+  const [presenceSession, setPresenceSession] = useState("");
+  const [serverNow, setServerNow] = useState(0);
+  const focusedRef = useRef(true);
+  const pauseRef = useRef(false);
+  const presenceSequence = useRef(0);
+  const roomReceivedAt = useRef(0);
+  const soloClock = useRef({ elapsedMs: 0, runningSince: null as number | null });
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const [soloScore, setSoloScore] = useState(0);
   const [soloMistakes, setSoloMistakes] = useState(0);
@@ -303,6 +313,14 @@ export default function Home() {
     );
   };
   const finished = room ? Boolean(room.winner) : board.every(Boolean);
+  const paused = playing && !waiting && !finished && (
+    !focused || Boolean(room && (!online || !presenceConfirmed || room.paused ||
+      room.presenceSession !== presenceSession ||
+      serverNow - room.serverNow >= 6000))
+  );
+  pauseRef.current = paused;
+  const forfeitSeconds = room?.forfeitAt
+    ? Math.max(0, Math.ceil((room.forfeitAt - serverNow) / 1000)) : null;
   const won = room
     ? room.winner === room.selfId || room.winner === "draw"
     : finished;
@@ -322,7 +340,10 @@ export default function Home() {
 
   let resultTitle = "Puzzle solved!";
   let resultLine = "A " + level + " grid, done in " + time(elapsed) + ".";
-  if (room?.winner === "draw") {
+  if (room?.winnerReason === "forfeit") {
+    resultTitle = won ? "You won by forfeit" : "Game forfeited";
+    resultLine = (won ? (opponent?.name ?? "Your friend") : "You") + " stayed away for more than a minute.";
+  } else if (room?.winner === "draw") {
     resultTitle = "Dead heat!";
     resultLine = "Same score. Shared glory.";
   } else if (room && room.winner === room.selfId) {
@@ -337,6 +358,10 @@ export default function Home() {
 
   const acceptRoom = useCallback((snapshot: PublicRoom): void => {
     const accepted = latestRoom(roomRef.current, snapshot);
+    if (accepted !== roomRef.current) {
+      roomReceivedAt.current = performance.now();
+      setServerNow(accepted.serverNow);
+    }
     roomRef.current = accepted;
     setRoom(accepted);
   }, []);
@@ -404,12 +429,93 @@ export default function Home() {
   );
 
   useEffect(() => {
-    if (!startedAt) return;
-    const timer = window.setInterval(() => {
-      if (!finished) setElapsed(Math.floor((Date.now() - startedAt) / 1000));
-    }, 1000);
+    if (!startedAt || finished) return;
+    const tick = (): void => {
+      const current = roomRef.current;
+      if (current) {
+        const now = current.serverNow + Math.max(0, performance.now() - roomReceivedAt.current);
+        setServerNow(now);
+        const activeMs = current.clock.runningSince === null ? 0 :
+          Math.max(0, Math.min(now, current.serverNow + 6000) - current.clock.runningSince);
+        setElapsed(Math.floor((current.clock.elapsedMs + activeMs) / 1000));
+      } else {
+        const clock = soloClock.current;
+        const activeMs = clock.runningSince === null ? 0 : performance.now() - clock.runningSince;
+        setElapsed(Math.floor((clock.elapsedMs + activeMs) / 1000));
+      }
+    };
+    tick();
+    const timer = window.setInterval(tick, 250);
     return () => window.clearInterval(timer);
   }, [finished, startedAt]);
+
+  useEffect(() => {
+    const roomCode = room?.code;
+    let cancelled = false;
+    const send = async (isFocused: boolean): Promise<void> => {
+      if (!roomCode || !token || !presenceSession) return;
+      const sequence = ++presenceSequence.current;
+      try {
+        const result = await request<{ room: PublicRoom }>("/api/rooms/" + roomCode + "/presence", {
+          method: "POST", keepalive: true,
+          body: JSON.stringify({ token, session: presenceSession, sequence, focused: isFocused }),
+        });
+        if (cancelled) return;
+        acceptRoom(result.room);
+        // A delayed response cannot unlock a board after a later blur.
+        if (sequence === presenceSequence.current) {
+          setPresenceConfirmed(isFocused && focusedRef.current && result.room.presenceSession === presenceSession);
+          setOnline(true);
+        }
+      } catch {
+        if (!cancelled && sequence === presenceSequence.current) {
+          setPresenceConfirmed(false);
+          setOnline(false);
+        }
+      }
+    };
+    const updateFocus = (next: boolean): void => {
+      const clock = soloClock.current;
+      if (!roomRef.current) {
+        if (!next && clock.runningSince !== null) {
+          clock.elapsedMs += performance.now() - clock.runningSince;
+          clock.runningSince = null;
+          setElapsed(Math.floor(clock.elapsedMs / 1000));
+        } else if (next && clock.runningSince === null) clock.runningSince = performance.now();
+      }
+      focusedRef.current = next;
+      setFocused(next);
+      setPresenceConfirmed(false);
+      void send(next && navigator.onLine);
+    };
+    const currentFocus = (): boolean => document.visibilityState === "visible" && document.hasFocus();
+    const blur = (): void => updateFocus(false);
+    const focus = (): void => updateFocus(currentFocus());
+    const offline = (): void => { setOnline(false); updateFocus(false); };
+    const heartbeat = (): void => {
+      if (focusedRef.current && currentFocus()) void send(navigator.onLine);
+    };
+    focus();
+    window.addEventListener("blur", blur);
+    window.addEventListener("focus", focus);
+    window.addEventListener("pagehide", blur);
+    window.addEventListener("pageshow", focus);
+    window.addEventListener("offline", offline);
+    window.addEventListener("online", focus);
+    document.addEventListener("visibilitychange", focus);
+    const timer = window.setInterval(heartbeat, 2000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener("blur", blur);
+      window.removeEventListener("focus", focus);
+      window.removeEventListener("pagehide", blur);
+      window.removeEventListener("pageshow", focus);
+      window.removeEventListener("offline", offline);
+      window.removeEventListener("online", focus);
+      document.removeEventListener("visibilitychange", focus);
+    };
+  }, [acceptRoom, room?.code, token, presenceSession]);
 
   useEffect(() => {
     const roomCode = room?.code;
@@ -424,10 +530,7 @@ export default function Home() {
       if (!roomRef.current?.started && snapshot.started)
         setFeedback({ text: "Your friend is here. Let’s play!", kind: "good" });
       acceptRoom(snapshot);
-      if (snapshot.startedAt) {
-        setStartedAt((old) => old ?? snapshot.startedAt);
-        setElapsed(Math.floor((Date.now() - snapshot.startedAt) / 1000));
-      }
+      if (snapshot.startedAt) setStartedAt((old) => old ?? snapshot.startedAt);
     };
     const poll = async (): Promise<void> => {
       try {
@@ -548,6 +651,11 @@ export default function Home() {
   const loadRoom = useCallback((snapshot: Snapshot): void => {
     clearRoomInputs();
     roomRef.current = snapshot.room;
+    roomReceivedAt.current = performance.now();
+    setServerNow(snapshot.room.serverNow);
+    setPresenceSession(snapshot.room.presenceSession);
+    setPresenceConfirmed(false);
+    presenceSequence.current = 0;
     setRoom(snapshot.room);
     const joinedSeat = snapshot.room.seats.find(
       (seat) => seat.id === snapshot.room.selfId,
@@ -564,7 +672,7 @@ export default function Home() {
     setStartedAt(snapshot.room.startedAt);
     setElapsed(
       snapshot.room.startedAt
-        ? Math.floor((Date.now() - snapshot.room.startedAt) / 1000)
+        ? Math.floor((snapshot.room.clock.elapsedMs + (snapshot.room.clock.runningSince === null ? 0 : snapshot.room.serverNow - snapshot.room.clock.runningSince)) / 1000)
         : 0,
     );
     setFeedback({
@@ -668,6 +776,7 @@ export default function Home() {
     setSoloScore(0);
     setSoloMistakes(0);
     setElapsed(0);
+    soloClock.current = { elapsedMs: 0, runningSince: focusedRef.current ? performance.now() : null };
     setStartedAt(Date.now());
     setSelected(40);
     setFx(null);
@@ -715,6 +824,8 @@ export default function Home() {
       const currentPuzzle = current?.puzzle ?? soloPuzzle;
       if (
         !playing ||
+        pauseRef.current || !focusedRef.current ||
+        (typeof document !== "undefined" && (!document.hasFocus() || document.visibilityState !== "visible")) ||
         selected < 0 ||
         selected >= 81 ||
         currentPuzzle[selected] ||
@@ -766,6 +877,7 @@ export default function Home() {
         });
         void queue(selected, async () => {
           if (generation !== roomLifecycle.current) return;
+          if (pauseRef.current) { clearPending("notes", id); return; }
           try {
             const saved = await request<{ room: PublicRoom }>(
               "/api/rooms/" + current.code + "/notes",
@@ -810,7 +922,7 @@ export default function Home() {
         const save = async (): Promise<void> => {
           if (generation !== roomLifecycle.current) return;
           const latest = roomRef.current;
-          if (!latest || latest.code !== current.code || latest.board[selected]) {
+          if (pauseRef.current || !latest || latest.code !== current.code || latest.paused || latest.board[selected]) {
             clearPending("moves", id);
             return;
           }
@@ -880,7 +992,7 @@ export default function Home() {
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
       if (
-        !playing ||
+        !playing || pauseRef.current || !focusedRef.current ||
         (roomRef.current && !roomRef.current.started) ||
         event.target instanceof HTMLInputElement ||
         event.target instanceof HTMLTextAreaElement ||
@@ -973,6 +1085,8 @@ export default function Home() {
     const peer =
       !isSelected &&
       (row === selRow || column === selColumn || boxOf(index) === selBox);
+    const selectedValue = board[selected] ?? 0;
+    const matching = !isSelected && selectedValue !== 0 && value === selectedValue;
     const written = value ? [] : (notes[index] ?? []);
     // Hide notes the board has already ruled out.
     const live = written.length ? candidatesFor(board, index) : [];
@@ -987,6 +1101,7 @@ export default function Home() {
           (given ? " given" : value ? " filled" : "") +
           (isSelected ? " sel" : "") +
           (peer ? " peer" : "") +
+          (matching ? " match" : "") +
           (hit && fx?.kind === "bad" ? " miss" : "")
         }
         aria-label={
@@ -1000,7 +1115,7 @@ export default function Home() {
         }
         aria-pressed={isSelected}
         onClick={() => setSelected(index)}
-        disabled={Boolean(room?.winner)}
+        disabled={paused || Boolean(room?.winner)}
       >
         <span
           key={hit || wave ? fx!.key : "rest"}
@@ -1028,7 +1143,7 @@ export default function Home() {
           ) : shown.length ? (
             <span className="notes">
               {digits.map((digit) => (
-                <i key={digit}>
+                <i key={digit} className={digit === selectedValue && shown.includes(digit) ? "match" : undefined}>
                   {shown.includes(digit) ? digit : ""}
                 </i>
               ))}
@@ -1405,11 +1520,11 @@ export default function Home() {
                 <Doodle kind="squiggle" className="margin m-squiggle" />
                 <Doodle kind="zigzag" className="margin m-zigzag" />
                 <div
-                  className={"board" + (finished ? " done" : "")}
+                  className={"board" + (finished ? " done" : "") + (paused ? " is-paused" : "")}
                   role="group"
                   aria-label={level + " sudoku board"}
                 >
-                  {digits.map((_, box) => (
+                  {!paused && digits.map((_, box) => (
                     <div className="box" key={box}>
                       {digits.map((__, i) =>
                         renderCell(
@@ -1422,6 +1537,23 @@ export default function Home() {
                     </div>
                   ))}
                 </div>
+                {paused && (
+                  <section className="paused-overlay" role="status" aria-live="polite">
+                    <Pause size={30} aria-hidden="true" />
+                    <h2>Game paused</h2>
+                    <p>{!focused ? "Return to this window to continue." :
+                      room && (!online || !presenceConfirmed) ? "Confirming your connection…" :
+                      room?.presenceSession !== presenceSession ? "This seat was opened in another tab. Rejoin from the lobby." :
+                      room ? "Waiting for both players to return." : "Your timer is paused."}</p>
+                    {room ? <>
+                      <p>The timer is stopped and both boards are hidden. Play resumes when both players are focused and connected.</p>
+                      {forfeitSeconds !== null && <strong className="pause-countdown">
+                        {opponent?.ready ? "Return in " : "Opponent has "}{forfeitSeconds}s{opponent?.ready ? " to avoid forfeiting." : " to return."}
+                      </strong>}
+                      <small>A player away for more than 60 seconds forfeits to a present opponent. If both are away, neither wins automatically.</small>
+                    </> : <p>Your board stays hidden until you return.</p>}
+                  </section>
+                )}
               </div>
             )}
             <p className="keys-hint" hidden={waiting}>
@@ -1517,11 +1649,12 @@ export default function Home() {
                     <button
                       className={"tool" + (notesMode ? " on" : "")}
                       onClick={() => setNotesMode((value) => !value)}
+                      disabled={paused}
                       aria-pressed={notesMode}
                     >
                       <Pencil size={16} /> Notes {notesMode ? "on" : "off"}
                     </button>
-                    <button className="tool" onClick={() => void move(0, true)}>
+                    <button className="tool" disabled={paused} onClick={() => void move(0, true)}>
                       <Eraser size={16} /> Clear notes
                     </button>
                   </div>
@@ -1531,17 +1664,17 @@ export default function Home() {
                         key={digit}
                         className="key"
                         onClick={() => void move(digit)}
-                        disabled={remaining[i] === 0}
+                        disabled={paused || remaining[i] === 0}
                         aria-label={
                           (notesMode ? "Note " : "Place ") +
                           digit +
                           ", " +
-                          remaining[i] +
+                          (paused ? "hidden" : remaining[i]) +
                           " left"
                         }
                       >
                         <b>{digit}</b>
-                        <small>{remaining[i] || <Check size={11} strokeWidth={3} />}</small>
+                        <small>{paused ? "–" : remaining[i] || <Check size={11} strokeWidth={3} />}</small>
                       </button>
                     ))}
                   </div>

@@ -1789,3 +1789,44 @@ dialog.result[open]::backdrop {
     display: none;
   }
 }
+
+/* Stable cell edges stay visible at fractional laptop widths and zoom levels. */
+.box { gap: 0; }
+.cell { border-right: 1px solid var(--grid); border-bottom: 1px solid var(--grid); }
+.cell:nth-child(3n) { border-right: 0; }
+.cell:nth-last-child(-n + 3) { border-bottom: 0; }
+.app { --grid: #bab3a4; }
+.app.dark { --grid: #46516e; }
+.cell.peer { background: color-mix(in srgb, var(--accent) 16%, var(--surface)); }
+.cell.match { background: var(--accent-soft); color: var(--accent-text); }
+.notes i.match { background: var(--accent-soft); color: var(--accent-text); }
+.cell.sel { background: var(--accent); color: var(--on-accent); }
+.board.is-paused { aspect-ratio: 1; background: var(--surface-2); }
+.paused-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: clamp(16px, 5cqi, 36px);
+  border: 2px solid var(--grid-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  text-align: center;
+}
+.paused-overlay h2 { margin: 0; font-size: clamp(1.2rem, 5cqi, 1.7rem); font-weight: 600; }
+.paused-overlay p { max-width: 34ch; margin: 0; color: var(--ink-2); font-size: clamp(.8rem, 2.8cqi, .95rem); }
+.paused-overlay small { max-width: 43ch; color: var(--muted); font-size: clamp(.7rem, 2.5cqi, .8rem); }
+.pause-countdown { font-variant-numeric: tabular-nums; font-size: clamp(.9rem, 3.2cqi, 1.05rem); color: var(--accent-text); }
+@media (min-width: 901px) {
+  .cell { font-size: 4.8cqi; font-weight: 450; }
+  .cell.given { font-weight: 500; }
+  .stat b { font-size: 1.05rem; font-weight: 550; }
+  .key { font-size: 1.4rem; font-weight: 500; }
+  .key b { font-weight: 500; }
+  .player-score { font-size: 1.2rem; font-weight: 550; }
+  .bubble { font-size: .88rem; font-weight: 450; }
+  .tool, .chip { font-weight: 500; }
+}
