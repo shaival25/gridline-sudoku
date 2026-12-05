@@ -11,9 +11,9 @@ import {
 } from "react";
 import Link from "next/link";
 import {
-  ArrowLeft,
   ArrowRight,
   Check,
+  ChevronLeft,
   CircleHelp,
   Copy,
   Eraser,
@@ -165,39 +165,6 @@ function Logo() {
           rx="1.8"
           className={i === 4 ? "lit" : undefined}
         />
-      ))}
-    </svg>
-  );
-}
-
-// Hand-drawn strokes; pathLength=1 lets CSS "draw" each one in.
-const doodles = {
-  squiggle: ["0 0 120 16", ["M3 10c9-9 17 7 27 0s18-8 28 0 18 8 28 0 18-8 31-1"]],
-  sparkle: ["0 0 24 24", ["M12 2c1 6 4 9 10 10-6 1-9 4-10 10-1-6-4-9-10-10 6-1 9-4 10-10z"]],
-  burst: ["0 0 24 24", ["M12 2v6", "M12 16v6", "M2 12h6", "M16 12h6", "M5 5l4 4", "M15 15l4 4", "M19 5l-4 4", "M9 15l-4 4"]],
-  pencil: ["0 0 24 24", ["M4 20l1.2-4.6L16.5 4.1a2 2 0 0 1 2.9 0l.5.5a2 2 0 0 1 0 2.9L8.6 18.8z", "M14.5 6l3.5 3.5", "M5.2 15.4l3.4 3.4"]],
-  grid: ["0 0 24 24", ["M9 3c-.5 6 .5 12-.5 18", "M15.5 3c.3 6-.6 12 .2 18", "M3 9c6-.6 12 .4 18-.4", "M3 15.3c6 .4 12-.5 18 .2"]],
-  spiral: ["0 0 24 24", ["M12 12c1-1 2.5 0 2 1.5S11 16 9.5 14 9 9 12 8.5s6 1.5 6 5-3 6.5-6.5 6.5S4 17 4 12.5 7.5 4 12 4"]],
-  arrow: ["0 0 60 60", ["M6 6c18-3 32 6 26 18-4 8-14 4-10-3 5-8 22-4 24 14 1 7-1 13-4 18", "M34 46l8 7 6-10"]],
-  zigzag: ["0 0 48 12", ["M2 9l6-6 6 6 6-6 6 6 6-6 6 6 6-6"]],
-} as const;
-
-function Doodle({
-  kind,
-  className = "",
-}: {
-  kind: keyof typeof doodles;
-  className?: string;
-}) {
-  const [viewBox, paths] = doodles[kind];
-  return (
-    <svg
-      className={"doodle doodle-" + kind + " " + className}
-      viewBox={viewBox}
-      aria-hidden="true"
-    >
-      {paths.map((d) => (
-        <path key={d} d={d} pathLength={1} />
       ))}
     </svg>
   );
@@ -1173,26 +1140,35 @@ export default function Home() {
   return (
     <main className={"app " + activeCharacter + (dark ? " dark" : "")}>
       <header className="topbar">
-        <Link className="brand" href="/" aria-label="Gridline home">
-          <Logo />
-          gridline
-        </Link>
+        {playing ? (
+          <button
+            className="icon-btn back"
+            onClick={() => void newGame()}
+            aria-label={room ? "Leave room" : "Back to lobby"}
+          >
+            <ChevronLeft size={30} strokeWidth={2.2} />
+          </button>
+        ) : (
+          <Link className="brand" href="/" aria-label="Gridline home">
+            <Logo />
+            gridline
+          </Link>
+        )}
+        {playing && (
+          <p className="clock" aria-label="Time">
+            {waiting ? "--:--" : time(elapsed)}
+          </p>
+        )}
         <nav className="top-actions">
-          {playing && (
-            <button className="btn ghost sm" onClick={() => void newGame()}>
-              <ArrowLeft size={16} />
-              {room ? "Leave room" : "Lobby"}
-            </button>
-          )}
           <button className="icon-btn" onClick={openHelp} aria-label="How to play">
-            <CircleHelp size={19} />
+            <CircleHelp size={28} strokeWidth={1.8} />
           </button>
           <button
             className="icon-btn"
             onClick={toggleTheme}
             aria-label={dark ? "Switch to light theme" : "Switch to dark theme"}
           >
-            {dark ? <Sun size={19} /> : <Moon size={19} />}
+            {dark ? <Sun size={28} strokeWidth={1.8} /> : <Moon size={28} strokeWidth={1.8} />}
           </button>
         </nav>
       </header>
@@ -1201,24 +1177,11 @@ export default function Home() {
         <div className="lobby">
           <section className="intro">
             <p className="kicker">Sudoku for one or two</p>
-            <h1>
-              Who’s solving
-              <br />{" "}
-              <span className="scribbled">
-                today?
-                <Doodle kind="squiggle" className="under" />
-              </span>
-              <Doodle kind="sparkle" className="h1-star big" />
-              <Doodle kind="sparkle" className="h1-star tiny" />
-            </h1>
+            <h1>Who’s solving today?</h1>
             <p className="lede">
               Pick a companion. They’ll cheer your good moves and take the
               tumble for the rest.
             </p>
-            <span className="note pick-note" aria-hidden="true">
-              pick your pal!
-              <Doodle kind="arrow" />
-            </span>
             <div className="cast" aria-label="Choose your character">
               {(["sam", "tish"] as const).map((who) => {
                 const picked = character === who;
@@ -1236,12 +1199,6 @@ export default function Home() {
                     aria-pressed={picked}
                   >
                     <Sprite who={who} pose={picked ? "cheer" : "idle"} />
-                    {picked && (
-                      <>
-                        <Doodle kind="sparkle" className="pop one" />
-                        <Doodle kind="burst" className="pop two" />
-                      </>
-                    )}
                     <span className="cast-copy">
                       <b>{cast[who].name}</b>
                       <small>{takenBy ? "Taken by " + takenBy : cast[who].line}</small>
@@ -1256,7 +1213,6 @@ export default function Home() {
           </section>
 
           <section className="panel setup" aria-label="Game setup">
-            <Doodle kind="pencil" className="corner-doodle" />
             {guest ? (
               <div className="invite">
                 <div className="invite-head">
@@ -1416,7 +1372,6 @@ export default function Home() {
                 <div className="join">
                   <label htmlFor="room-code">
                     Got an invite code?
-                    <Doodle kind="spiral" className="inline" />
                   </label>
                   <input
                     id="room-code"
@@ -1442,30 +1397,34 @@ export default function Home() {
       ) : (
         <div className="play">
           <div className="main-col">
-            <div className="hud">
-              <span className="chip strong">{modeLabel}</span>
-              <span className="chip">{level}</span>
-              {room && (
-                <span className={"chip live" + (online ? "" : " off")}>
-                  <i />
-                  {online ? "Live" : "Reconnecting"}
-                </span>
-              )}
-              <span className="stats">
-                <span className="stat">
-                  <small>Score</small>
-                  <b>{score}</b>
-                </span>
-                <span className="stat">
-                  <small>Misses</small>
-                  <b>{mistakes}</b>
-                </span>
-                <span className="stat">
-                  <small>Time</small>
-                  <b>{waiting ? "--:--" : time(elapsed)}</b>
-                </span>
-              </span>
-            </div>
+            <dl className="stats">
+              <div>
+                <dt>Mode</dt>
+                <dd>
+                  {modeLabel}
+                  {room && (
+                    <i
+                      className={"live" + (online ? "" : " off")}
+                      role="img"
+                      aria-label={online ? "Live" : "Reconnecting"}
+                      title={online ? "Live" : "Reconnecting"}
+                    />
+                  )}
+                </dd>
+              </div>
+              <div>
+                <dt>Difficulty</dt>
+                <dd>{levels.find((item) => item.id === level)?.label}</dd>
+              </div>
+              <div>
+                <dt>Score</dt>
+                <dd>{score.toLocaleString("en-US")}</dd>
+              </div>
+              <div>
+                <dt>Mistakes</dt>
+                <dd>{mistakes}</dd>
+              </div>
+            </dl>
             {room && waiting ? (
               <section className="waiting" aria-live="polite">
                 <div className="waiting-seats">
@@ -1478,10 +1437,6 @@ export default function Home() {
                       ?
                     </span>
                     <b>Open seat</b>
-                    <span className="note seat-note" aria-hidden="true">
-                      saving this one!
-                      <Doodle kind="arrow" />
-                    </span>
                   </span>
                 </div>
                 <div>
@@ -1515,10 +1470,6 @@ export default function Home() {
               </section>
             ) : (
               <div className="board-wrap">
-                <Doodle kind="sparkle" className="margin m-star" />
-                <Doodle kind="burst" className="margin m-burst" />
-                <Doodle kind="squiggle" className="margin m-squiggle" />
-                <Doodle kind="zigzag" className="margin m-zigzag" />
                 <div
                   className={"board" + (finished ? " done" : "") + (paused ? " is-paused" : "")}
                   role="group"
@@ -1570,13 +1521,6 @@ export default function Home() {
               <p className={"bubble " + feedback.kind} aria-live="polite">
                 {feedback.text}
               </p>
-              {feedback.kind !== "plain" && (
-                <Doodle
-                  key={feedback.text + (fx?.key ?? "")}
-                  kind={feedback.kind === "good" ? "sparkle" : "spiral"}
-                  className={"bubble-doodle " + feedback.kind}
-                />
-              )}
             </section>
 
             {room?.started && (
@@ -1647,22 +1591,32 @@ export default function Home() {
                 <section className="panel pad" aria-label="Number pad">
                   <div className="tools">
                     <button
+                      className="tool"
+                      disabled={paused}
+                      onClick={() => void move(0, true)}
+                      aria-label="Erase notes"
+                    >
+                      <Eraser size={30} strokeWidth={1.6} />
+                      Erase
+                    </button>
+                    <button
                       className={"tool" + (notesMode ? " on" : "")}
                       onClick={() => setNotesMode((value) => !value)}
                       disabled={paused}
                       aria-pressed={notesMode}
                     >
-                      <Pencil size={16} /> Notes {notesMode ? "on" : "off"}
-                    </button>
-                    <button className="tool" disabled={paused} onClick={() => void move(0, true)}>
-                      <Eraser size={16} /> Clear notes
+                      <span className="tool-icon">
+                        <Pencil size={30} strokeWidth={1.6} />
+                        <em aria-hidden="true">{notesMode ? "ON" : "OFF"}</em>
+                      </span>
+                      Notes
                     </button>
                   </div>
                   <div className={"keys" + (notesMode ? " noting" : "")}>
                     {digits.map((digit, i) => (
                       <button
                         key={digit}
-                        className="key"
+                        className={"key" + (remaining[i] === 0 ? " done" : "")}
                         onClick={() => void move(digit)}
                         disabled={paused || remaining[i] === 0}
                         aria-label={
@@ -1674,7 +1628,7 @@ export default function Home() {
                         }
                       >
                         <b>{digit}</b>
-                        <small>{paused ? "–" : remaining[i] || <Check size={11} strokeWidth={3} />}</small>
+                        <small>{paused ? "–" : remaining[i]}</small>
                       </button>
                     ))}
                   </div>
@@ -1711,16 +1665,7 @@ export default function Home() {
               </div>
             )}
             <Sprite who={activeCharacter} pose={pose} className="result-sprite" />
-            {won && (
-              <>
-                <Doodle kind="sparkle" className="result-star left" />
-                <Doodle kind="burst" className="result-star right" />
-              </>
-            )}
-            <h2 id="result-title" className="scribbled">
-              {resultTitle}
-              <Doodle kind={won ? "squiggle" : "zigzag"} className="under" />
-            </h2>
+            <h2 id="result-title">{resultTitle}</h2>
             <p className="muted">{resultLine}</p>
             <dl className="result-stats">
               <div>
@@ -1732,7 +1677,7 @@ export default function Home() {
                 <dd>{score}</dd>
               </div>
               <div>
-                <dt>Misses</dt>
+                <dt>Mistakes</dt>
                 <dd>{mistakes}</dd>
               </div>
             </dl>
@@ -1768,13 +1713,7 @@ export default function Home() {
         }}
       >
         <div className="sheet-body">
-          <h2 id="help-title">
-            <span className="scribbled">
-              How to play
-              <Doodle kind="squiggle" className="under" />
-            </span>
-          </h2>
-          <Doodle kind="grid" className="corner-doodle" />
+          <h2 id="help-title">How to play</h2>
           <p className="muted">
             Fill every row, column, and 3×3 box with 1 to 9. Each number
             appears exactly once in each.
