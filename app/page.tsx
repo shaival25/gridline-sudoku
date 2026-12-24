@@ -1149,7 +1149,12 @@ export default function Home() {
             <ChevronLeft size={30} strokeWidth={2.2} />
           </button>
         ) : (
-          <Link className="brand" href="/" aria-label="Gridline home">
+          <Link
+            className="brand"
+            href="/"
+            aria-label="Gridline home"
+            onNavigate={leaveInvite}
+          >
             <Logo />
             gridline
           </Link>
